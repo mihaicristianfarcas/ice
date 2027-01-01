@@ -1,0 +1,186 @@
+# The Odin version has to work on systems nobody here may have at hand. It is built there, tested, and opened once with
+# made-up and once with the machine's own connections. The pictures of both are kept with the run.
+# The Mac isn't here: `odin/build.sh test` runs on the desk of whoever changes it.
+name: Odin version
+
+on:
+  pull_request:
+    paths: ["odin/**", "IceKit/Sources/IceKit/Resources/networks.bin", ".github/workflows/odin.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: odin-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ODIN: dev-2026-11
+  SDL: 3.4.18
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install what SDL and the pictures need
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends clang ninja-build xvfb imagemagick libpcap0.8t64 fonts-dejavu-core fonts-noto-cjk \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgl1-mesa-dev libdbus-1-dev
+      - name: Get Odin
+        run: |
+          curl -fsSL -o /tmp/odin.tar.gz "https://github.com/odin-lang/Odin/releases/download/$ODIN/odin-linux-amd64-$ODIN.tar.gz"
+          echo "65c9f6e97d6f8a30930e151f270ce5aeaa98fe8b2ba49fe067394e2af04f7618  /tmp/odin.tar.gz" | sha256sum -c
+          mkdir -p "$HOME/odin" && tar -xzf /tmp/odin.tar.gz -C "$HOME/odin" --strip-components=1
+          echo "$HOME/odin" >> "$GITHUB_PATH"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: sdl
+        with:
+          path: ~/sdl
+          key: sdl-${{ env.SDL }}-ubuntu-24.04
+      - name: Build SDL
+        if: steps.sdl.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o /tmp/sdl.tar.gz "https://github.com/libsdl-org/SDL/releases/download/release-$SDL/SDL3-$SDL.tar.gz"
+          echo "9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3  /tmp/sdl.tar.gz" | sha256sum -c
+          mkdir -p /tmp/sdl && tar -xzf /tmp/sdl.tar.gz -C /tmp/sdl --strip-components=1
+          cmake -S /tmp/sdl -B /tmp/sdl/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_AUDIO=OFF -DCMAKE_INSTALL_PREFIX="$HOME/sdl"
+          cmake --build /tmp/sdl/build && cmake --install /tmp/sdl/build
+      - name: Put SDL where everything looks for it
+        run: sudo cp -a "$HOME/sdl/." /usr/local/ && sudo ldconfig
+      - name: Build
+        run: odin/build.sh
+      - name: Test
+        run: odin/build.sh test
+      - name: Read along with real programs
+        run: odin/tests/reading_linux.sh
+      - name: Block, ask and read as the service does
+        timeout-minutes: 5
+        run: odin/tests/filter_linux.sh
+      - name: Draw every page
+        run: |
+          mkdir -p shots && cd shots
+          for page in home app trace stop menu search look worst empty setup general rules reading notices rule question read request recorded packets packet conversation; do ../odin/build/ice --shot "$page.png" --page "$page"; done
+          ../odin/build/ice --shot light.png --theme light
+      - name: Open the window
+        timeout-minutes: 3
+        env:
+          SDL_RENDER_DRIVER: software
+        run: |
+          # With permission to listen for names, as the README says.
+          sudo setcap cap_net_raw+ep odin/build/ice
+          open_ice() { # name of the picture, then what Ice is started with
+            picture=$1; shift
+            timeout --preserve-status -k 5 -s TERM 14 odin/build/ice --count-frames "$@" > "shots/$picture.txt" 2>&1 &
+            sleep 4; curl -fsS -o /dev/null https://github.com; curl -fsSL --limit-rate 200k --max-time 6 -o /dev/null "https://github.com/libsdl-org/SDL/releases/download/release-$SDL/SDL3-$SDL.tar.gz" || true
+            import -window root "shots/$picture.png"; is_clean=0; wait %1 || is_clean=$?; cat "shots/$picture.txt"
+            [ "$is_clean" = 0 ] || { echo "Ice didn’t quit when it was asked to ($is_clean)"; exit 1; }
+          }
+          # xvfb-run is a sh script, and sh doesn’t hand on functions, so bash gets its text.
+          xvfb-run -a -s "-screen 0 1280x800x24" bash -c "$(declare -f open_ice); open_ice window-demo --demo; open_ice window-real"
+          grep -q "frames" shots/window-real.txt
+          test "$(stat -c %a "$HOME/.local/share/Ice Odin/ice.sqlite")" = 600
+          # Something was seen and kept, and its name was heard on the way by.
+          grep -aq "curl" "$HOME/.local/share/Ice Odin/ice.sqlite"
+          grep -aq "github" "$HOME/.local/share/Ice Odin/ice.sqlite"
+      - name: Ask what it recorded, from a terminal and as an agent
+        run: python3 odin/tests/ask.py odin/build/ice
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: pictures-linux, path: shots }
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run: { shell: pwsh }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get Odin
+        run: |
+          curl.exe -fsSL -o odin.zip "https://github.com/odin-lang/Odin/releases/download/$env:ODIN/odin-windows-amd64-$env:ODIN.zip"
+          if ((Get-FileHash odin.zip).Hash -ne "259effedf2997293c8fa4a5e497496f8ebce9f826652d9dd353a9dd2113c31fd") { throw "Not the Odin that was expected" }
+          Expand-Archive odin.zip C:\odin
+          $folder = (Get-ChildItem C:\odin -Recurse -Filter odin.exe | Select-Object -First 1).DirectoryName
+          $folder >> $env:GITHUB_PATH
+      - name: Build
+        run: odin\build.ps1
+      - name: Test
+        env: { ICE_MAY_CHANGE_SETTINGS: 1 }
+        run: odin\build.ps1 test
+      - name: Draw every page
+        run: |
+          New-Item -ItemType Directory shots | Out-Null
+          foreach ($page in "home", "app", "trace", "stop", "menu", "search", "look", "worst", "empty", "setup", "general", "rules", "reading", "notices", "rule", "question", "read", "request", "recorded", "packets", "packet", "conversation") {
+            $p = Start-Process odin\build\ice.exe -ArgumentList "--shot", "shots\$page.png", "--page", $page -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "$page wasn't drawn" }
+          }
+          Start-Process odin\build\ice.exe -ArgumentList "--shot", "shots\light.png", "--theme", "light" -Wait
+      - name: Open the window
+        run: |
+          # Ice shows what belongs to Windows as one, and Windows comes with a curl.
+          Copy-Item "$env:SystemRoot\System32\curl.exe" "$env:RUNNER_TEMP\curl.exe"
+          $curl = "$env:RUNNER_TEMP\curl.exe"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Open-Ice($picture, $arguments) {
+            $p = Start-Process odin\build\ice.exe -ArgumentList $arguments -PassThru
+            Start-Sleep 4
+            & $curl -fsS -o NUL https://github.com
+            & $curl -fsS --limit-rate 200k --max-time 6 -L -o NUL "https://github.com/odin-lang/Odin/releases/download/$env:ODIN/odin-windows-amd64-$env:ODIN.zip"
+            $all = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $image = New-Object System.Drawing.Bitmap $all.Width, $all.Height
+            [System.Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
+            $image.Save("$PWD\shots\$picture.png")
+            if ($p.HasExited) { throw "Ice ended by itself with $($p.ExitCode)" }
+            $p.CloseMainWindow() | Out-Null
+            if (-not $p.WaitForExit(8000)) { throw "Ice didn't close" }
+            if ($p.ExitCode -ne 0) { throw "Ice closed with $($p.ExitCode)" }
+          }
+          Open-Ice window-demo "--demo", "--close-quits"
+          Open-Ice window-real "--close-quits"
+          $kept = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes("$env:APPDATA\Ice Odin\ice.sqlite"))
+          if (-not $kept.Contains("curl")) { throw "The connection of curl wasn't kept" }
+          exit 0
+      - name: Ask what it recorded, from a terminal and as an agent
+        run: python -X utf8 odin\tests\ask.py odin\build\ice-cli.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: pictures-windows, path: shots }
+
+  # Blocks, asks and reads along on Windows, with the real service. It changes the computer it runs on, so it has one of its own.
+  windows-filter:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run: { shell: pwsh }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get Odin
+        run: |
+          curl.exe -fsSL -o odin.zip "https://github.com/odin-lang/Odin/releases/download/$env:ODIN/odin-windows-amd64-$env:ODIN.zip"
+          if ((Get-FileHash odin.zip).Hash -ne "259effedf2997293c8fa4a5e497496f8ebce9f826652d9dd353a9dd2113c31fd") { throw "Not the Odin that was expected" }
+          Expand-Archive odin.zip C:\odin
+          $folder = (Get-ChildItem C:\odin -Recurse -Filter odin.exe | Select-Object -First 1).DirectoryName
+          $folder >> $env:GITHUB_PATH
+      - name: Build Ice and a window to test with
+        run: |
+          New-Item -ItemType Directory C:\built | Out-Null
+          Copy-Item "$((odin root).Trim())\vendor\sdl3\SDL3.dll" C:\built
+          odin build odin\src -out:C:\built\ice.exe -o:minimal -debug -define:ICE_TALKS=true
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          odin build odin\tests\filter_client -out:C:\built\client.exe -o:minimal -debug
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          odin build odin\tests\reading_prepare -out:C:\built\prepare.exe -o:minimal -debug
+          exit $LASTEXITCODE
+      - name: Block, ask and read along
+        timeout-minutes: 8
+        run: odin\tests\filter_windows.ps1 C:\built\ice.exe C:\built\client.exe C:\built\prepare.exe

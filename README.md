@@ -108,6 +108,8 @@ open "build/Build/Products/Debug/Ice Dev.app"
 
 All of Ice, with its extension, needs a paid one. [Building Ice](docs/BUILDING.md) says what to change for it.
 
+There is also an Ice for Windows and Linux, written in Odin, to build yourself. [Its own page](odin/README.md) says what works on which system.
+
 ## Help
 
 Found something broken? [Open an issue](https://github.com/mihaicristianfarcas/ice/issues/new/choose). Want to change something? [Start here](CONTRIBUTING.md). Found a way around a rule, or into what Ice keeps? Please [report it privately](SECURITY.md).
