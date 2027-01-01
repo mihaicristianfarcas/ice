@@ -105,9 +105,11 @@ public struct SiteParty: Hashable, Codable, Sendable, Identifiable {
         of(host: flow.displayDestination, ip: flow.remoteHost, organization: flow.ipIntelligence?.organization)
     }
 
+    static let hereID = "here"
+
     public static func of(host: String, ip: String, organization: String?) -> SiteParty {
         if ip == "127.0.0.1" || ip == "::1" || host == "localhost" {
-            return SiteParty(id: "here", name: "This Mac")
+            return SiteParty(id: hereID, name: "This Mac")
         }
         if organization?.contains("Tailscale") == true || host.contains(".ts.net") {
             return SiteParty(id: "tailnet", name: "Your Tailscale network")

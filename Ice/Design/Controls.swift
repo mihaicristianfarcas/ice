@@ -65,25 +65,38 @@ private struct Pressable: ViewModifier {
     }
 }
 
-/// A row that opens. The highlight reaches past the words, which stay on the page's edge.
+/// A row that opens, in a list that is `highlighted()`. The highlight reaches past the words, which stay on the page's edge.
 struct RowButtonStyle: ButtonStyle {
     /// The arrow keys are on it. One step stronger than the pointer, because Return opens this one.
     var isSelected = false
     /// What stood here is on its way, and `TravellingGround` has the highlight.
     var isEmpty = false
-    @State private var isHovered = false
+    /// The pointer came or left.
+    var point: (Bool) -> Void = { _ in }
+    @Environment(Highlight.self) private var highlight: Highlight?
+    @State private var id = UUID()
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .padding(.horizontal, Theme.near)
             .contentShape(.rect)
-            .background(isEmpty ? .clear : fill(configuration.isPressed), in: .rect(cornerRadius: Theme.corner, style: .continuous))
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Highlight.space)) } action: { highlight?.place(id, $0) }
             .padding(.horizontal, -Theme.near)
-            .onHover { isHovered = $0 }
-    }
-
-    private func fill(_ isPressed: Bool) -> Color {
-        isSelected || isPressed ? Theme.raised : isHovered ? Theme.surface : .clear
+            // Every move, because after an arrow key the pointer may already be on the row it then moves on.
+            .onContinuousHover { phase in
+                if case .active = phase {
+                    guard !Highlight.isPointerResting else { return }
+                    highlight?.point(id, true)
+                    point(true)
+                } else {
+                    highlight?.point(id, false)
+                    point(false)
+                }
+            }
+            .onChange(of: isEmpty, initial: true) { highlight?.lift(id, isEmpty) }
+            .onChange(of: isSelected, initial: true) { highlight?.choose(id, isSelected) }
+            .onChange(of: configuration.isPressed) { highlight?.press(id, configuration.isPressed) }
+            .onDisappear { highlight?.forget(id) }
     }
 }
 
@@ -92,12 +105,15 @@ struct RowButtonStyle: ButtonStyle {
 struct TravellingGround: View {
     /// From 1 in the list to 0 on the page.
     let highlight: Double
+    /// One of several lines of an app begins after the curves that lead there. The others keep theirs until they have faded.
+    var inset: CGFloat = 0
 
     var body: some View {
         ZStack {
             Theme.page
             RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).fill(Theme.raised).opacity(highlight)
         }
+        .padding(.leading, inset)
     }
 }
 

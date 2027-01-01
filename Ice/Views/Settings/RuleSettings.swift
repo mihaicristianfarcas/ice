@@ -19,7 +19,7 @@ struct RuleSettings: View {
             }
             Section {
                 if store.firewallPolicy.rules.isEmpty {
-                    Text("None yet. The quickest way to make one is Block, on any connection.").foregroundStyle(Theme.muted)
+                    Text("None yet. The quickest way to make one is to drag across a line.").foregroundStyle(Theme.muted)
                 } else {
                     List {
                         ForEach(store.firewallPolicy.rules) { rule in RuleRow(rule: rule, store: store).listRowInsets(.vertical, SettingRowStyle.inset) }

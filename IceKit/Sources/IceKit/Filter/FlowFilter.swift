@@ -299,7 +299,7 @@ public final class FlowFilter: Sendable {
         case .tcp:
             return .look(.outbound, upTo: Self.firstLook)
         case .udp where opening.remotePort == 443 && (
-            rules.looksIntoQUIC || (
+            rules.looksIntoQUIC || FirewallRuleEngine.isKeptFromASite(policy: rules.firewall, process: opening.process) || (
                 !AnomalyDetector.isPrivateOrLocalIP(opening.remoteHost)
                 && rules.reads?.isDomainBypassed(domain) != true
                 && rules.reads?.mayFallbackHTTP3(
@@ -878,7 +878,9 @@ public final class FlowFilter: Sendable {
             runtimeCodeSigningValid: opening.process.runtimeCodeSigningValid,
             domain: domain,
             remoteIP: opening.remoteHost,
-            remotePort: opening.remotePort
+            remotePort: opening.remotePort,
+            // Only the system's own resolver. A program that asks by itself keeps nobody else waiting.
+            isSystemLookup: opening.remotePort == 53 && opening.process.actingExecutablePath == "/usr/sbin/mDNSResponder"
         )
     }
 

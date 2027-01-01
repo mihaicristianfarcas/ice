@@ -27,7 +27,7 @@ Free, for Apple silicon Macs with macOS 27
 
 The lights on my ethernet adapter kept blinking while none of my apps were open, and I wanted to know why. So I made Ice.
 
-Every app gets one line. What it sent is above the line, what it received is below. Click one to read what happened: which program it was, what started it, where it went, who runs that place, and how much was said.
+Every app is there with the sites it goes to, a line for each. What it sent is above the line, what it received is below. Click one to read what happened: which program it was, what started it, where it went, who runs that place, and how much was said.
 
 I didn’t want raw data or a crowded dashboard. Ice is simple, minimal and very fast.
 
@@ -59,7 +59,7 @@ Only for the apps and sites you choose, once you trust its certificate. The part
 
 ## And it can
 
-- **Block.** An app or a site, for 15 minutes, for an hour, or until you allow it. Or ask you about each new connection.
+- **Block.** An app or a site, for 15 minutes, for an hour, or until you allow it. Drag across a line to cut it. Or let Ice ask you about each new connection.
 - **Record packets.** Of one connection or a whole network, with filters, whole conversations and `.pcap` files.
 - **Look back.** The last 25,000 connections, and totals for 90 days.
 - **Answer in Terminal.** `ice-cli summary --since 1h` says who talked to whom, as text or JSON.

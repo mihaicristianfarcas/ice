@@ -152,6 +152,14 @@ struct RecordReaderTests {
         #expect(sent.lines.map(\.app.name) == ["fetchit"] && sent.total == 3)
     }
 
+    @Test func `the window puts what needs its reader first, and who asks for the most traffic gets that`() async throws {
+        let flows = [flow(minutesAgo: 5, in: 9_000), flow(tool, minutesAgo: 6, out: 1, in: 1, flags: [warning(.unsignedBinary)]), flow(service, minutesAgo: 8)]
+        #expect(LineBoard(flows: flows, from: now.addingTimeInterval(-3_600), to: now).lines.first?.app.name == "fetchit")
+        for order in [Question.Order.newest, .total] {
+            #expect(try await reader(of: flows).overview(question { $0.order = order }).lines.map(\.app.name) == ["Birch", "fetchit", "macOS"])
+        }
+    }
+
     @Test func `beyond a day the hourly totals answer, and count nothing twice`() async throws {
         let reader = try await reader(of: [flow(minutesAgo: 5, out: 10, in: 20), flow(minutesAgo: 3 * 1_440, out: 1_000, in: 2_000), flow(tool, minutesAgo: 2 * 1_440, out: 7, in: 8)])
         let week = try await reader.overview(question(hoursAgo: 168))

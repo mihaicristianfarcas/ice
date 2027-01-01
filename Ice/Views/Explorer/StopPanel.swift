@@ -30,7 +30,11 @@ struct StopPanel: View {
             if stop.kind == .started, flow.process.binarySHA256 != nil { trust.transition(.appear) }
             if stop.kind == .talked { TalkPanel(store: store, trace: trace) }
         }
-        .settles(on: [stop.flags.count, facts.count, stop.details.isEmpty ? 0 : 1, flow.process.binarySHA256 == nil ? 0 : 1])
+        .settles(on: [
+            stop.flags.count, facts.count, stop.details.isEmpty ? 0 : 1, flow.process.binarySHA256 == nil ? 0 : 1,
+            // Inside the Talked stop: the first request or packet, a recording that begins, and why one can't.
+            flow.httpExchanges.isEmpty ? 0 : 1, store.recordedFlowID == flow.id ? 1 : 0, store.snifferStore.errorBanner == nil ? 0 : 1
+        ])
     }
 
     private var facts: [FlowStory.Fact] { stop.facts + (showsDetails ? stop.details : []) }
@@ -77,10 +81,11 @@ private struct TalkPanel: View {
                         }
                     }
                 }
+                .transition(.appear)
             } else {
-                reading
+                reading.transition(.appear)
             }
-            packets
+            packets.transition(.appear)
         }
     }
 
@@ -147,7 +152,7 @@ struct InsideList<Rows: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.tight) {
             Text(title).font(Theme.name).foregroundStyle(Theme.text).monospacedDigit()
-            LazyVStack(alignment: .leading, spacing: 0) { rows }
+            LazyVStack(alignment: .leading, spacing: 0) { rows }.highlighted()
         }
         .frame(maxWidth: Theme.column, alignment: .leading)
     }

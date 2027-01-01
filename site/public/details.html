@@ -30,7 +30,7 @@
       <span class="name">Ice</span>
     </a>
     <div class="buttons">
-      <a class="button" href="https://download.ice.mihaicristian.dev/Ice.dmg">Download <span class="version">v0.1.6</span></a>
+      <a class="button" href="https://download.ice.mihaicristian.dev/Ice.dmg">Download <span class="version">v0.1.7</span></a>
       <a class="button quiet" href="https://github.com/mihaicristianfarcas/ice">GitHub</a>
     </div>
   </header>
@@ -38,7 +38,7 @@
   <main>
     <section class="visit" aria-labelledby="how">
       <h1 id="how">How Ice works, and what it can’t do</h1>
-      <p class="lead">For Ice 0.1.6, on macOS 27.</p>
+      <p class="lead">For Ice 0.1.7, on macOS 27.</p>
     </section>
 
     <section class="pair" aria-labelledby="parts">
@@ -89,6 +89,7 @@
       </div>
       <dl class="proof">
         <div><dt>Rules</dt><dd>For an app, a site, an address or a range of them, a port, and either direction. An app that you allow also has to carry its developer’s signature. A rule can end by itself.</dd></div>
+        <div><dt>Cutting</dt><dd>Dragging across a line makes a rule for that app and that site. A connection that’s open already goes on.</dd></div>
         <div><dt>Modes</dt><dd>Ice can only watch, follow your rules, ask about new connections, or let nothing out to the internet that you didn’t allow.</dd></div>
         <div><dt>Asking</dt><dd>No answer means yes after 8 seconds, so nothing waits forever.</dd></div>
         <div><dt>Sites</dt><dd>With rules on, the first bytes of a connection wait until they name the site, a quarter of a second at most. A blocked site never gets a complete greeting.</dd></div>
@@ -144,7 +145,7 @@
         <div><dt>Hidden names</dt><dd>With Encrypted Client Hello, a site shows another name in its greeting. Ice then shows that one.</dd></div>
         <div><dt>Failures</dt><dd>macOS doesn’t say whether a connection came about. When nothing moved, Ice says that the app tried.</dd></div>
         <div><dt>Totals</dt><dd>macOS doesn’t count some very short connections. Ice says so, and its totals are too low by that much.</dd></div>
-        <div><dt>Blocked sites</dt><dd>When a site is blocked, its name isn’t looked up either. Some apps wait a while before they give up.</dd></div>
+        <div><dt>Blocked sites</dt><dd>When a site is blocked for every app, its name isn’t looked up either, and some apps wait a while before they give up. When it’s blocked for one app, its name still is, because macOS looks names up for all of them together. If you block a whole app, others may find a site it asks for only after about a minute.</dd></div>
         <div><dt>Crashes</dt><dd>If the app crashes, your network goes on. If the extension does, macOS closes the open connections and starts it again, which takes about 6 seconds. Until then some apps can’t connect, and others aren’t watched or blocked.</dd></div>
         <div><dt>Updates</dt><dd>When a new version is installed, macOS closes the connections that are open at that moment. For about a third of a second, nothing is blocked.</dd></div>
       </dl>

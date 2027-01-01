@@ -81,6 +81,8 @@ public final class InspectedConnection: @unchecked Sendable {
         var listening: (@Sendable (NWEndpoint.Port) -> Void)?
         /// Where that socket is tried first. Only the tests name one, to have it taken.
         var port = NWEndpoint.Port.any
+        /// Where the connection to that socket comes from at first. The same goes for this one.
+        var ownPort = NWEndpoint.Port.any
     }
 
     private static let logger = Logger(subsystem: IceIdentifiers.extensionBundleID, category: "InspectedConnection")
@@ -125,6 +127,8 @@ public final class InspectedConnection: @unchecked Sendable {
     /// When many connections open at once, macOS now and then gives out a port that is taken, about once in 4,000 times.
     /// The next one is another, so the app never has to know.
     private var triesLeft = 3
+    /// The same for the connection to Ice's own socket, see `callItself`.
+    private var callsLeft = 8
 
     private var isReading = false
     private var appHasFinished = false
@@ -293,14 +297,21 @@ public final class InspectedConnection: @unchecked Sendable {
 
     /// Starts it. If it can't be made, everything ends. Once it's there, only reading and writing tell whether it still works:
     /// a socket that both sides have closed is reported as a failure, while its last bytes are still on their way to the app.
-    private func follow(_ connection: NWConnection, ready: @escaping () -> Void) {
-        nonisolated(unsafe) let ready = ready
+    ///
+    /// `taken` is told when the port it would come from can't be used, and has to make another one.
+    private func follow(_ connection: NWConnection, taken: (() -> Void)? = nil, ready: @escaping () -> Void) {
+        nonisolated(unsafe) let ready = ready, taken = taken
         connection.stateUpdateHandler = { [self] state in
             guard !hasEnded, connection.stateUpdateHandler != nil else { return }
             switch state {
             case .ready:
                 connection.stateUpdateHandler = nil
                 ready()
+            case .waiting(.posix(.EADDRINUSE)) where taken != nil && callsLeft > 0, .failed(.posix(.EADDRINUSE)) where taken != nil && callsLeft > 0:
+                callsLeft -= 1
+                connection.stateUpdateHandler = nil
+                connection.cancel()
+                taken?()
             case .waiting(.posix(.EADDRINUSE)) where triesLeft > 0:
                 triesLeft -= 1
                 connection.restart()
@@ -398,13 +409,7 @@ public final class InspectedConnection: @unchecked Sendable {
             case .ready:
                 guard let port = listener.port, appTarget == nil, !hasEnded else { return }
                 limits.listening?(port)
-                let cipher = NWConnection(host: .ipv4(.loopback), port: port, using: NWParameters(tls: nil, tcp: Self.tcp()))
-                appTarget = cipher
-                follow(cipher) { [self] in
-                    admit()
-                    passHeld(to: cipher)
-                    readCipher(cipher)
-                }
+                callItself(at: port, from: limits.ownPort)
             case .failed(.posix(.EADDRINUSE)) where triesLeft > 0 && !hasEnded:
                 triesLeft -= 1
                 closeListener()
@@ -414,6 +419,29 @@ public final class InspectedConnection: @unchecked Sendable {
             }
         }
         listener.start(queue: queue)
+    }
+
+    /// The connection to Ice's own socket, from a port that macOS chooses.
+    ///
+    /// A pair of ports stays taken for 30 seconds after its connection has closed. When a Mac has just had thousands of short
+    /// connections to itself, macOS gives out the same pair again, and it goes on doing so however often it is asked: with
+    /// that, the app's connection ended. So after the first time Ice chooses, among the ports that macOS chooses from.
+    private func callItself(at port: NWEndpoint.Port, from own: NWEndpoint.Port) {
+        let parameters = NWParameters(tls: nil, tcp: Self.tcp())
+        if own != .any {
+            parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: own)
+            // What counts is the pair. Otherwise every port that was just used would be out of the question.
+            parameters.allowLocalEndpointReuse = own != limits.ownPort
+        }
+        let cipher = NWConnection(host: .ipv4(.loopback), port: port, using: parameters)
+        appTarget = cipher
+        follow(cipher, taken: { [self] in
+            callItself(at: port, from: NWEndpoint.Port(rawValue: .random(in: 49_152...65_535)) ?? .any)
+        }, ready: { [self] in
+            admit()
+            passHeld(to: cipher)
+            readCipher(cipher)
+        })
     }
 
     /// Any program on this Mac can connect to an open port. Only the connection that began here gets in.

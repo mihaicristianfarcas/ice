@@ -87,6 +87,9 @@ enum DemoTraffic {
             list.append(Source(process: app("Überraschend langer Programmname für Tests", "/Applications/Überraschend langer Programmname für Tests.app/Contents/MacOS/Lang"), places: [Place(host: long, ip: "2001:db8:85a3::8a2e:370:7334", network: "An Exceptionally Verbose Network Operator of Nowhere GmbH")], pace: 3))
             list.append(Source(process: app("微信开发者工具", "/Applications/微信开发者工具.app/Contents/MacOS/Kit"), places: [Place(host: "例え.example", ip: "203.0.113.5", network: north)], pace: 1))
             list.append(Source(process: app("x", "/usr/local/bin/x"), places: [Place(host: "t.example", ip: "203.0.113.6", network: north, out: 0...0, received: 0...0)], pace: 1))
+            list.append(Source(process: app("Everywhere", "/Applications/Everywhere.app/Contents/MacOS/Everywhere"), places: (0..<14).map { index in
+                Place(host: "place-\(index).example", ip: "198.51.100.\(index + 101)", network: harbour)
+            }, pace: 12))
             for index in 0..<60 {
                 list.append(Source(process: app("tool-\(index)", "/usr/local/bin/tool-\(index)"), places: [Place(host: "service-\(index).example.com", ip: "198.51.100.\(index + 1)", network: harbour)], pace: 0.5))
             }

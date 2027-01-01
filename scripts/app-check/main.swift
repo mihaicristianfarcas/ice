@@ -333,7 +333,10 @@ func checkGraph() {
     let start = Date(timeIntervalSinceReferenceDate: 800_000_000), step = 10.0 / 3
     var bars = (0..<90).map { $0 % 4 == 0 ? LineBar(out: 0.5, in: 0.2) : .empty }
     let view = MovingBars.BarsView(frame: NSRect(x: 0, y: 0, width: 540, height: 52))
-    let parts = { (view.layer?.sublayers ?? []).compactMap { $0 as? CAShapeLayer } }
+    // Both halves are in a strip, which goes on with the clock.
+    let strip = { view.layer?.sublayers?.first }
+    let parts = { (strip()?.sublayers ?? []).compactMap { $0 as? CAShapeLayer } }
+    let glide = { strip()?.animation(forKey: "drift") as? CABasicAnimation }
     func motion() -> [(from: [CGPathElementType], to: [CGPathElementType])] {
         parts().compactMap { part in
             guard let motion = part.animation(forKey: "path") as? CABasicAnimation, let from = motion.fromValue, let to = motion.toValue else { return nil }
@@ -369,6 +372,17 @@ func checkGraph() {
     check("Does nothing for a list under an open page", motion().isEmpty && parts().map(\.path) == before)
     show(at: start.addingTimeInterval(-86_400), width: 960)
     check("And is up to date when it comes back, without moving", motion().isEmpty && parts().map(\.path) != before)
+    check("Bars that stand for a fixed time don’t glide", glide() == nil)
+
+    let now = Date(), clock = BarAxis(start: BarAxis.end(of: now, step: step).addingTimeInterval(-90 * step), width: step, isClock: true)
+    view.show(bars, axis: clock, reach: 17, color: Theme.text, isShown: true)
+    let first = glide()
+    check("Those that go on with the clock do, for no longer than two of them last", first.map { $0.duration > 0 && $0.duration <= 2 * step } ?? false)
+    bars[89] = LineBar(out: 1, in: 0.4)
+    view.show(bars, axis: clock, reach: 17, color: Theme.text, isShown: true)
+    check("More in the newest one leaves the glide alone", glide()?.fromValue as? CGFloat == first?.fromValue as? CGFloat && motion().count == 2)
+    view.show(bars, axis: clock, reach: 17, color: Theme.text, isShown: false)
+    check("And under an open page it rests", glide() == nil)
 }
 
 func checkScan() async {
@@ -415,6 +429,38 @@ func checkRules() async {
     if let rule { store.deleteFirewallRule(id: rule.id) }
     store.setFirewallMode(before.mode)
     check("And is taken back", store.firewallPolicy == before)
+
+    let process = ProcessSnapshot(pid: 2, name: "Foo", executablePath: "/Applications/Foo.app/Contents/MacOS/Foo", bundleIdentifier: "com.foo", codeSigning: .init(status: .adHoc))
+    let now = Date()
+    store.ingest(["one.example", "two.example"].map {
+        .flowStarted(NetworkFlow(startedAt: now, endedAt: now, direction: .outbound, transportProtocol: .tcp, localHost: "192.0.2.2", localPort: 50_000, remoteHost: "192.0.2.7", remotePort: 443, resolvedDomain: $0, process: process, bytesOut: 10, bytesIn: 10, state: .closed))
+    })
+    func line(_ host: String) -> LineBoard.Line? { store.explorer.boards.first?.rows.first { $0.app.name == "Foo" && $0.host == host } }
+    store.explorer.goHome(filter: .all)
+    store.explorer.loadHistory()
+    await until(5) { line("one.example") != nil && line("two.example") != nil }
+    guard let one = line("one.example"), let cut = Cut(one, flows: store.explorer.flows(of: one)) else { return check("A line can be cut", false) }
+    /// The cuts of a hand that goes through these heights. The line is at 20.
+    func stroke(_ heights: [CGFloat]) -> Int {
+        let cutter = Cutter()
+        cutter.place(one, axis: store.explorer.boards[0].axis, at: Cutter.Place(trail: CGRect(x: 0, y: 10, width: 200, height: 20), lift: nil))
+        for y in heights { cutter.move(from: CGPoint(x: 100, y: heights[0]), to: CGPoint(x: 100, y: y)) { Cut($0, flows: store.explorer.flows(of: $0)) } }
+        return cutter.end().cuts.count
+    }
+    check("A hand cuts a line however slow it is, in both directions", stroke((0...40).map { CGFloat($0) }) == 1 && stroke((0...40).reversed().map { CGFloat($0) }) == 1 && stroke([0, 20, 40]) == 1 && stroke([0, 40]) == 1)
+    check("Going up to a line and back doesn’t cut it", stroke([0, 20, 0]) == 0 && stroke([0, 19, 5]) == 0)
+    store.cut([cut]) {}
+    await until(5) { line("one.example")?.isCut == true }
+    check("Cutting a line makes a rule that holds, for this site only", store.firewallPolicy.mode != .observeOnly && line("one.example")?.isCut == true && line("two.example")?.isCut == false)
+    store.explorer.undoReceipt()
+    await until(5) { line("one.example")?.isCut == false }
+    check("And undo takes back the rule and the mode", store.firewallPolicy == before && line("one.example")?.isCut == false)
+    store.cut([cut]) {}
+    await until(5) { line("one.example")?.isCut == true }
+    if let one = line("one.example") { store.allow(one) }
+    await until(5) { line("one.example")?.isCut == false }
+    check("A line that was cut can be allowed again", store.firewallPolicy.rules == before.rules && line("one.example")?.isCut == false)
+    store.setFirewallMode(before.mode)
 }
 
 /// Looking for a newer Ice by itself: once, whatever comes of it.

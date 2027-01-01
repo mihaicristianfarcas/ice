@@ -120,7 +120,7 @@ public struct LineBar: Hashable, Sendable {
             return LineBar(out: bars[from..<to].lazy.map(\.out).max() ?? 0, in: bars[from..<to].lazy.map(\.in).max() ?? 0)
         }
         let width = axis.width * Double(count)
-        return (joined, BarAxis(start: Date(timeIntervalSinceReferenceDate: Double(start) * width), width: width))
+        return (joined, BarAxis(start: Date(timeIntervalSinceReferenceDate: Double(start) * width), width: width, isClock: axis.isClock))
     }
 }
 
@@ -129,10 +129,27 @@ public struct BarAxis: Hashable, Sendable {
     public let start: Date
     /// Seconds one bar stands for.
     public let width: Double
+    /// The bars begin at whole steps of the clock, and the last one is the one that is filling up now. Time goes by under
+    /// them, where others stand for a stretch that is over or that only gets longer.
+    public let isClock: Bool
 
-    public init(start: Date, width: Double) {
+    public init(start: Date, width: Double, isClock: Bool = false) {
         self.start = start
         self.width = width
+        self.isClock = isClock
+    }
+
+    /// The step of the clock that `date` is in ends here. Bars up to there keep what they stand for until it is over.
+    public static func end(of date: Date, step: Double) -> Date {
+        Date(timeIntervalSinceReferenceDate: (date.timeIntervalSinceReferenceDate / step).rounded(.up) * step)
+    }
+
+    /// How far time has moved on since the last of the bars began, in bars. Whoever draws them that much further to the left
+    /// has them glide on without a jump: when the next one begins, every bar is one place further, and this is 0 again.
+    /// It goes up to 2, for a next one that comes late.
+    public func drift(at date: Date, over count: Int) -> Double {
+        let passed = date.timeIntervalSince(start) / width - Double(count - 1)
+        return isClock && passed.isFinite ? min(max(passed, 0), 2) : 0
     }
 
     /// How many bars like these fit between the reference date and the first one.

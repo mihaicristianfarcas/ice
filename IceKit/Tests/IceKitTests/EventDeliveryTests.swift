@@ -244,7 +244,8 @@ struct EventDeliveryTests {
         #expect(await app.wait { $0.events.count == 100 })
         let order = app.events.compactMap { if case .payloadAppended(_, let chunk) = $0 { chunk.data.first } else { nil } }
         #expect(order == (0..<100).map { UInt8($0) })
-        #expect(delivery.deliveredLate > 0)
+        // It counts once the app has confirmed, which is a moment after it got them.
+        #expect(await app.wait { _ in delivery.deliveredLate > 0 })
     }
 
     @Test("A full file loses its older half, and stays readable")

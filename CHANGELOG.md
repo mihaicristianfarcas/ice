@@ -1,5 +1,14 @@
 # What’s new in Ice
 
+## 0.1.7
+
+- Each app shows every site it goes to, a line for each, without opening it first.
+- Drag across a line to cut it: that app can’t reach that site any more. Undo brings it back, and so does a right click.
+- What needs you comes first in the list, then whoever moved the most.
+- The graph glides on evenly, one highlight follows the pointer, and whatever you open fades in.
+- Blocking one site for one app no longer keeps other apps from it. They could go without an answer for a minute.
+- On a Mac with many short connections to itself, reading along could end a connection of an app. It doesn’t any more.
+
 ## 0.1.6
 
 - Ice is open source. Its code is on GitHub.

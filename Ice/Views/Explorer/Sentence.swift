@@ -15,6 +15,7 @@ struct Sentence: View {
                         if let stop = piece.stop {
                             Text(piece.text)
                                 .foregroundStyle(hovered == stop ? Theme.accent : Theme.text)
+                                .animation(Theme.fast, value: hovered == stop)
                                 .onHover { hovered = $0 ? stop : hovered == stop ? nil : hovered }
                                 .onTapGesture { pick(stop) }
                                 .pointerStyle(.link)

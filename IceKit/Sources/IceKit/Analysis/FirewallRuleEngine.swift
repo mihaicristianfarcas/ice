@@ -14,6 +14,7 @@ public enum FirewallRuleEngine {
         domain: String?,
         remoteIP: String,
         remotePort: UInt16,
+        isSystemLookup: Bool = false,
         now: Date = Date()
     ) -> FirewallDecision {
         // Never block local loopback
@@ -24,6 +25,7 @@ public enum FirewallRuleEngine {
         // 1. Evaluate user rules in order (first matching enabled non-expired rule wins)
         for rule in policy.rules {
             guard rule.isEnabled, !rule.isExpired(at: now) else { continue }
+            if isSystemLookup, keepsOneProgramFromOneSite(rule) { continue }
             guard matches(
                 rule: rule,
                 direction: direction,
@@ -81,6 +83,25 @@ public enum FirewallRuleEngine {
         }
 
         return .allowDefault
+    }
+
+    /// macOS looks names up for all programs in one place, and waits for the same name only once. With the question of one
+    /// program stopped, nobody else got an answer for about a minute. So a Block that is about one program and one site lets
+    /// macOS ask, and stops the connection that follows. Where the site is blocked for everybody, the question is stopped too.
+    private static func keepsOneProgramFromOneSite(_ rule: FirewallRule) -> Bool {
+        rule.action == .block && rule.domainPattern?.isEmpty == false
+            && (rule.bundleIdentifier?.isEmpty == false || rule.executablePath?.isEmpty == false || rule.codeSigning != nil)
+    }
+
+    /// Whether a Block keeps this program from a site, while its lookups go through. Then the name in the first packet of
+    /// HTTP/3 has to be read: an address alone may belong to several sites.
+    static func isKeptFromASite(policy: FirewallPolicy, process: ProcessSnapshot, now: Date = Date()) -> Bool {
+        policy.mode != .observeOnly && policy.rules.contains { rule in
+            rule.isEnabled && !rule.isExpired(at: now) && keepsOneProgramFromOneSite(rule) && isAbout(
+                rule, bundleID: process.bundleIdentifier, executablePath: process.executablePath, codeSigning: process.codeSigning,
+                runtimeValid: process.runtimeCodeSigningValid
+            )
+        }
     }
 
     /// Whether an Allow is about this program, and what the kernel says about its signature isn't proof enough. Anybody can

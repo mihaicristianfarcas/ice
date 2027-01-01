@@ -377,9 +377,21 @@ final class IceStore {
     private func startDemo() {
         #if ICE_DEV
         fallbackTask = Task { [weak self] in
+            // What the rules stop, as the extension would.
+            var stopped: Set<UUID> = []
             for await events in DemoTraffic.stream() {
                 guard let self else { break }
-                self.ingest(events)
+                self.ingest(events.compactMap { event in
+                    switch event {
+                    case .flowStarted(var flow) where flow.state == .active && !flow.isLookup && self.firewallPolicy.cuts(flow, at: .now):
+                        stopped.insert(flow.id)
+                        (flow.state, flow.endedAt, flow.tlsInfo, flow.blockedByRuleName) = (.blocked, flow.startedAt, nil, "Block")
+                        return .flowStarted(flow)
+                    case .flowUpdated(let update) where stopped.contains(update.flowID): return nil
+                    case .flowClosed(let close) where stopped.contains(close.flowID): return nil
+                    default: return event
+                    }
+                })
             }
         }
         DemoTraffic.askLater { [weak self] in self?.enqueuePendingPrompt($0) }
@@ -1411,12 +1423,50 @@ final class IceStore {
         sayBlocked(AppParty.of(process).name, minutes: minutes, modes: modes, before: before)
     }
 
+    /// Lines that were cut in the list, all of one stroke together. `mend` is called when it is taken back.
+    func cut(_ cuts: [Cut], mend: @escaping () -> Void) {
+        guard !cuts.isEmpty else { return }
+        let modes = modes, before = Set(firewallPolicy.rules.map(\.id))
+        firewallPolicy.rules.insert(contentsOf: cuts.flatMap(\.rules), at: 0)
+        followRules()
+        persistAndSyncFirewallPolicy()
+        reanalyzeFlows()
+        sayBlocked(Cut.words(cuts), modes: modes, before: before, then: mend)
+        explorer.refresh()
+    }
+
+    /// Takes away whatever rule keeps an app from where a line goes, also one about more than this line.
+    func allow(_ line: LineBoard.Line) {
+        let before = firewallPolicy.rules
+        for flow in explorer.flows(of: line) where !flow.isLookup {
+            while let rule = blockingRule(for: flow) { firewallPolicy.rules.removeAll { $0.id == rule.id } }
+        }
+        guard firewallPolicy.rules != before else { return }
+        persistAndSyncFirewallPolicy()
+        reanalyzeFlows()
+        explorer.refresh()
+        explorer.say("\(line.app.name) can reach \(line.host) again.") { [weak self] in
+            self?.firewallPolicy.rules = before
+            self?.persistAndSyncFirewallPolicy()
+            self?.reanalyzeFlows()
+            self?.explorer.refresh()
+        }
+    }
+
     private var modes: (here: FirewallMode, elsewhere: FirewallMode?) { (firewallPolicy.mode, networkProfileMonitor.modeElsewhere) }
 
     private func sayBlocked(_ name: String, minutes: Int?, modes: (here: FirewallMode, elsewhere: FirewallMode?), before: Set<UUID>) {
         let length = minutes.map { $0 == 60 ? " for an hour" : " for \($0) minutes" } ?? ""
-        explorer.say("\(name) is blocked\(length).") { [weak self] in
+        sayBlocked("\(name) is blocked\(length).", modes: modes, before: before)
+    }
+
+    private func sayBlocked(_ words: String, modes: (here: FirewallMode, elsewhere: FirewallMode?), before: Set<UUID>, then: @escaping () -> Void = {}) {
+        explorer.say(words) { [weak self] in
             guard let self else { return }
+            defer {
+                then()
+                self.explorer.refresh()
+            }
             for rule in self.firewallPolicy.rules where !before.contains(rule.id) { self.deleteFirewallRule(id: rule.id) }
             self.networkProfileMonitor.modeElsewhere = modes.elsewhere
             self.setFirewallMode(modes.here)

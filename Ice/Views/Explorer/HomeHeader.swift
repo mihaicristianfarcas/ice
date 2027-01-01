@@ -42,7 +42,7 @@ struct HomeHeader: View {
             Spacer(minLength: Theme.apart)
             Group {
                 if isSearching {
-                    Text(explorer.search.isEmpty ? "" : PlainWords.count(board.lines.count, "match", plural: "matches"))
+                    Text(explorer.search.isEmpty ? "" : PlainWords.count(board.matches, "match", plural: "matches"))
                         .font(Theme.body)
                         .foregroundStyle(Theme.muted)
                         .monospacedDigit()

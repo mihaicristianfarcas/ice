@@ -9,10 +9,11 @@ struct OpenLine: View, Animatable {
     var openness: CGFloat
     var top: CGFloat
     let width: CGFloat
-    let line: LineBoard.Line?
     /// The list it came from has it highlighted.
     let isSelected: Bool
-    let scope: LineBoard.Scope
+    let page: Explorer.Page
+    /// Another line of its app has the name.
+    let hasName: Bool
     let trace: Explorer.Trace
     let stop: FlowStory.StopKind?
     let isOpen: Bool
@@ -27,21 +28,34 @@ struct OpenLine: View, Animatable {
         set { (openness, top) = (newValue.first, newValue.second) }
     }
 
+    private var line: LineBoard.Line? { page.line }
+    private var scope: LineBoard.Scope { page.origin }
+
     var body: some View {
         let story = trace.story
         let places = LineGeometry.stops(story.stops, width: width)
         let lineY = LineGeometry.mix(LineGeometry.rowHeight / 2, LineGeometry.traceLine, openness)
-        let nameY = LineGeometry.mix(LineGeometry.rowHeight / 2, Theme.heading / 2, openness)
+        let nameY = LineGeometry.mix(LineGeometry.rowHeight / 2 + page.nameOffset, Theme.heading / 2, openness)
+        let hostY = LineGeometry.mix(LineGeometry.rowHeight / 2, Theme.heading / 2, openness)
         let height = LineGeometry.mix(LineGeometry.rowHeight, LineGeometry.traceHeight, openness)
         let rowShare = 1 - LineGeometry.ramp(openness, 0, 0.4)
         let ownShare = LineGeometry.ramp(openness, 0.4, 0.8)
 
         let isSameHost = line.map { $0.place == story.host && $0.others == 0 && !$0.isBlocked && !LineHost.isAmount($0, scope: scope) } ?? false
 
+        let isBranch = page.group != nil, flag = (page.group ?? line)?.flag
+
         ZStack(alignment: .topLeading) {
-            TravellingGround(highlight: isSelected ? rowShare : 0)
+            TravellingGround(highlight: isSelected ? rowShare : 0, inset: isBranch ? LineGeometry.fan.upperBound + Theme.near : 0)
                 .frame(width: width + 2 * Theme.near, height: height)
                 .offset(x: -Theme.near)
+            if isBranch, hasName {
+                // The name leaves from beside its lines, and passes other names on its way.
+                Theme.page
+                    .frame(width: LineGeometry.branchName + Theme.near, height: Theme.heading)
+                    .offset(x: -Theme.near, y: nameY - Theme.heading / 2)
+            }
+            path(lineY: lineY, rowShare: rowShare)
             Canvas { context, size in draw(context, places: places, lineY: lineY) }
                 .frame(width: width, height: LineGeometry.traceHeight)
                 .accessibilityHidden(true)
@@ -55,51 +69,33 @@ struct OpenLine: View, Animatable {
                     .accessibilityHidden(true)
             }
             DoorButton(help: "Everywhere \(story.app.name) goes", isEnabled: isOpen, action: openApp) { isHovered in
-                HStack(spacing: Theme.near) {
-                    AppMark(app: story.app)
-                    ZStack(alignment: .leading) {
-                        Text(story.app.name)
-                            .font(Theme.name)
-                            .foregroundStyle(isHovered ? Theme.accent : Theme.text)
-                            .offset(y: line?.flag == nil ? 0 : -LineGeometry.nameRise * rowShare)
-                        if let flag = line?.flag {
-                            Text(PlainWords.reason(flag.kind))
-                                .font(Theme.small)
-                                .foregroundStyle(flag.severity == .critical ? Theme.danger : Theme.attention)
-                                .offset(y: LineGeometry.detailDrop)
-                                .opacity(rowShare)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .lineLimit(1)
-                }
+                TravellingName(title: story.app.name, flag: flag, rowShare: rowShare, isHovered: isHovered) { AppMark(app: story.app) }
             }
-            .frame(width: LineGeometry.mix(LineGeometry.nameWidth, width / 2 - Theme.near, openness), height: Theme.heading, alignment: .leading)
+            .frame(width: LineGeometry.mix(LineGeometry.nameWidth(in: scope), width / 2 - Theme.near, openness), height: Theme.heading, alignment: .leading)
             .offset(y: nameY - Theme.heading / 2)
-            .opacity(isAmount ? ownShare : 1)
+            .opacity(!hasName ? 0 : isAmount ? ownShare : 1)
 
             if let line {
                 LineHost(line: line, scope: scope)
                     .frame(width: LineGeometry.hostWidth, height: Theme.heading, alignment: .trailing)
-                    .offset(x: width - LineGeometry.hostWidth, y: nameY - Theme.heading / 2)
+                    .offset(x: width - LineGeometry.hostWidth, y: hostY - Theme.heading / 2)
                     .opacity(isSameHost ? 0 : rowShare)
                     .accessibilityHidden(true)
             }
             DoorButton(help: "Everything that goes to \(story.site.name)", isEnabled: isOpen, action: openSite) { isHovered in
                 Text(story.host)
-                    .font(Theme.name)
-                    .fontWeight(openness < 0.5 ? .regular : .medium)
+                    .font(Theme.body)
                     .foregroundStyle(isHovered ? Theme.accent : Theme.text)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
             .frame(width: LineGeometry.mix(LineGeometry.hostWidth, width / 2 - Theme.near, openness), height: Theme.heading, alignment: .trailing)
-            .offset(x: width - LineGeometry.mix(LineGeometry.hostWidth, width / 2 - Theme.near, openness), y: nameY - Theme.heading / 2)
+            .offset(x: width - LineGeometry.mix(LineGeometry.hostWidth, width / 2 - Theme.near, openness), y: hostY - Theme.heading / 2)
             .opacity(isSameHost ? 1 : ownShare)
 
             if let talk = places.talk {
                 // Drawn by the canvas while it opens, and from then on by the system, because it changes every second.
-                MovingBars(bars: trace.bars, axis: trace.axis, reach: Self.talkReach, color: stop == .talked ? Theme.accent : Theme.text)
+                MovingBars(bars: trace.bars, axis: trace.axis, reach: LineGeometry.traceReach, color: stop == .talked ? Theme.accent : Theme.text)
                     .frame(width: max(0, talk.upperBound - talk.lowerBound - 2 * Theme.apart), height: Self.talkHeight)
                     .offset(x: talk.lowerBound + Theme.apart, y: lineY - Self.talkHeight / 2)
                     .opacity(openness == 1 ? 1 : 0)
@@ -113,6 +109,8 @@ struct OpenLine: View, Animatable {
                         mark(item, x: x, share: share(index), lineY: lineY).transition(.appear)
                     }
                 }
+                ChosenMark(stop: stop == .talked ? nil : stop, x: stop.flatMap { places.x[$0] } ?? 0, y: lineY, width: width)
+                    .opacity(openness)
                 ForEach(Array(story.stops.enumerated()), id: \.element.id) { index, item in
                     stopButton(item, index: index, count: story.stops.count, places: places, lineY: lineY).transition(.appear)
                 }
@@ -128,9 +126,7 @@ struct OpenLine: View, Animatable {
         .offset(y: top)
     }
 
-    /// As far down as the words under the line leave room.
-    private static let talkReach: CGFloat = 19
-    private static let talkHeight: CGFloat = 56
+    private static let talkHeight = 2 * (Waveform.gap + LineGeometry.traceReach)
 
     /// Stops arrive from left to right, the way the connection did.
     private func share(_ index: Int) -> CGFloat {
@@ -138,15 +134,38 @@ struct OpenLine: View, Animatable {
         return LineGeometry.ramp(openness, start, start + 0.3)
     }
 
-    private func draw(_ context: GraphicsContext, places: LineGeometry.Stops, lineY: CGFloat) {
-        let row = LineGeometry.rowLine(width: width)
-        let start = LineGeometry.mix(row.lowerBound, 0, openness), end = LineGeometry.mix(row.upperBound, width, openness)
+    /// The line itself. In the list of apps it began in a point beside the name, with a curve that straightens on the way.
+    private func path(lineY: CGFloat, rowShare: CGFloat) -> some View {
+        let row = LineGeometry.rowLine(width: width), hasEnds = scope == .everything
+        let start = LineGeometry.mix(LineGeometry.rowStart(in: scope), 0, openness), startY = lineY + page.nameOffset * (1 - openness)
+        let end = LineGeometry.mix(row.upperBound + (hasEnds ? LineGeometry.end / 2 : 0), width, openness)
+        let bend = LineGeometry.fan.upperBound - LineGeometry.fan.lowerBound
         let thickness = LineGeometry.mix(LineGeometry.hairline, LineGeometry.thickness, openness)
-        context.fill(Path(CGRect(x: start, y: lineY - thickness / 2, width: end - start, height: thickness)), with: .color(Theme.faint))
+        let path = Path { path in
+            path.addPath(Strand(from: startY, to: lineY).path(in: CGRect(x: start, y: 0, width: bend, height: 0)))
+            path.addLine(to: CGPoint(x: end, y: lineY))
+        }
+        return ZStack(alignment: .topLeading) {
+            path.stroke(Theme.faint, lineWidth: thickness).opacity(line?.isCut == true ? 1 - rowShare : 1)
+            if let line, hasEnds, rowShare > 0 {
+                // What it had in the list: its own colour, and a point at both ends.
+                Group {
+                    path.stroke(line.color(isLit: isSelected), lineWidth: thickness).opacity(line.isCut ? 0 : 1)
+                    LineEnd().offset(x: start - LineGeometry.end / 2, y: startY - LineGeometry.end / 2)
+                    LineEnd(isCut: line.isCut).offset(x: end - LineGeometry.end / 2, y: lineY - LineGeometry.end / 2)
+                }
+                .opacity(rowShare)
+            }
+        }
+        .frame(width: width, height: LineGeometry.traceHeight, alignment: .topLeading)
+        .accessibilityHidden(true)
+    }
 
+    private func draw(_ context: GraphicsContext, places: LineGeometry.Stops, lineY: CGFloat) {
         if let line {
+            let row = LineGeometry.rowLine(width: width)
             let rect = CGRect(x: row.lowerBound, y: lineY - 20, width: row.upperBound - row.lowerBound, height: 40)
-            Waveform.draw(line.bars, in: rect, context: context, color: Theme.text, reach: 17, opacity: 1 - LineGeometry.ramp(openness, 0, 0.35))
+            Waveform.draw(line.bars, axis: page.axis, in: rect, context: context, color: Theme.text, reach: 17, opacity: 1 - LineGeometry.ramp(openness, 0, 0.35))
         }
         if let talk = places.talk, openness != 1 {
             let grown = LineGeometry.ramp(openness, 0.45, 1)
@@ -154,18 +173,17 @@ struct OpenLine: View, Animatable {
                 x: talk.lowerBound + Theme.apart, y: lineY - Self.talkHeight / 2,
                 width: talk.upperBound - talk.lowerBound - 2 * Theme.apart, height: Self.talkHeight
             )
-            Waveform.draw(trace.bars, in: rect, context: context, color: stop == .talked ? Theme.accent : Theme.text, reach: Self.talkReach * grown, opacity: grown)
+            Waveform.draw(trace.bars, axis: trace.axis, in: rect, context: context, color: stop == .talked ? Theme.accent : Theme.text, reach: LineGeometry.traceReach * grown, opacity: grown)
         }
     }
 
     private func mark(_ item: FlowStory.Stop, x: CGFloat, share: CGFloat, lineY: CGFloat) -> some View {
-        StopMark(color: color(of: item), isCurrent: item.kind == stop, x: x, y: lineY, width: width, share: share)
+        StopMark(color: color(of: item), isCurrent: false, x: x, y: lineY, width: width, share: share)
             .opacity(share > 0 ? 1 : 0)
     }
 
     private func color(of item: FlowStory.Stop) -> Color {
-        if item.kind == stop { return Theme.accent }
-        return switch item.tone {
+        switch item.tone {
         case .plain: Theme.text
         case .attention: Theme.attention
         case .danger: Theme.danger
@@ -195,6 +213,29 @@ struct OpenLine: View, Animatable {
     }
 }
 
+/// The mark of the stop that is open. There is one, and it goes along the line to the next.
+private struct ChosenMark: View {
+    let stop: FlowStory.StopKind?
+    let x: CGFloat
+    let y: CGFloat
+    let width: CGFloat
+    /// Where it stands. Without a stop it fades there.
+    @State private var place: (stop: FlowStory.StopKind, x: CGFloat)?
+    @State private var isOut = false
+
+    var body: some View {
+        StopMark(color: Theme.accent, isCurrent: true, x: stop == nil ? place?.x ?? 0 : x, y: y, width: width)
+            .animation(isOut && !Theme.reducesMotion ? Theme.follow : nil, value: stop)
+            .opacity(stop == nil ? 0 : 1)
+            .animation(Theme.fast, value: stop == nil)
+            .onChange(of: stop, initial: true) {
+                isOut = stop != nil
+                if let stop { place = (stop, x) }
+            }
+            .onChange(of: x) { if let stop { place = (stop, x) } }
+    }
+}
+
 private struct StopButton: View {
     let item: FlowStory.Stop
     let isCurrent: Bool
@@ -208,6 +249,7 @@ private struct StopButton: View {
                 Text(item.label)
                     .font(Theme.name)
                     .foregroundStyle(isCurrent || isHovered ? Theme.text : tone)
+                    .animation(Theme.fast, value: isCurrent || isHovered)
                     .renewed(on: item.label)
                 Text(item.time ?? " ")
                     .font(Theme.small)
@@ -235,7 +277,7 @@ private struct StopButton: View {
 }
 
 /// A name that leads somewhere.
-private struct DoorButton<Label: View>: View {
+struct DoorButton<Label: View>: View {
     let help: String
     let isEnabled: Bool
     let action: () -> Void
@@ -244,7 +286,7 @@ private struct DoorButton<Label: View>: View {
 
     var body: some View {
         Button(action: action) {
-            label(isHovered && isEnabled).contentShape(.rect)
+            label(isHovered && isEnabled).animation(Theme.fast, value: isHovered && isEnabled).contentShape(.rect)
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }

@@ -48,6 +48,12 @@ final class Explorer {
         let iconPath: String?
         /// The list it came from, which decides what its row looked like.
         var origin = LineBoard.Scope.everything
+        /// The time the bars of that list stand for. The line takes them along, and they drift on.
+        var axis = BarAxis(start: .distantPast, width: 1)
+        /// There, it was one of several lines of its app: all of them as one, which had the name.
+        var group: LineBoard.Line?
+        /// How much higher or lower than the line that name stood.
+        var nameOffset: CGFloat = 0
     }
 
     /// A page as it is drawn. One that was on its way home when another line was opened still has to get there, so it
@@ -141,6 +147,8 @@ final class Explorer {
     private(set) var receipt: Receipt?
     /// The highlighted row per list, moved with the arrow keys.
     private(set) var selection: [Int: String] = [:]
+    /// The row under the pointer. There is one highlight: it goes to whichever of the two moved last.
+    private(set) var pointed: String?
 
     var search = "" {
         didSet {
@@ -217,14 +225,38 @@ final class Explorer {
         switch line.opens {
         case .scope(let scope):
             guard scope != currentScope else { return }
-            push(Page(kind: .scope(scope), line: line, top: top, title: line.app.name, iconPath: line.app.path, origin: currentScope))
+            push(grown(from: line, at: level, Page(kind: .scope(scope), top: top, title: line.app.name, iconPath: line.app.path, origin: currentScope)))
         case .flow(let id):
             guard let flow = flow(id) else { return }
             show(flow)
             if filter == .flagged, level == 0, let flag = line.flag { stop = trace?.story.stop(for: flag) }
-            push(Page(kind: .trace, line: line, top: top, title: line.app.name, iconPath: line.app.path, origin: currentScope))
+            push(grown(from: line, at: level, Page(kind: .trace, top: top, title: line.app.name, iconPath: line.app.path, origin: currentScope)))
         }
         selection[level] = line.id
+    }
+
+    /// What a page takes along from the line it grows out of, or goes home to.
+    private func grown(from line: LineBoard.Line, at level: Int, _ page: Page) -> Page {
+        var page = page
+        (page.line, page.axis, page.group, page.nameOffset) = (line, boards[level].axis, nil, 0)
+        for group in boards[level].lines where group.rows.count > 1 {
+            guard let place = group.rows.firstIndex(where: { $0.id == line.id }) else { continue }
+            page.group = group
+            page.nameOffset = (CGFloat(group.rows.count) / 2 - CGFloat(place) - 0.5) * LineGeometry.rowHeight
+        }
+        return page
+    }
+
+    /// The name of an app goes with the line that was opened last, when another one of its lines is still landing.
+    func hasName(_ page: Page) -> Bool {
+        guard let group = page.group else { return true }
+        return drawn.last { $0.page.group?.id == group.id }?.id == page.id
+    }
+
+    /// The name in front of several lines: everywhere the app goes.
+    func openApp(of line: LineBoard.Line) {
+        guard depth == 0 else { return }
+        enter(.app(line.app.id), title: line.app.name, icon: line.app.path)
     }
 
     /// Opens one connection from outside the list: a notification, the menu bar, a question. With a warning, at the stop
@@ -292,6 +324,7 @@ final class Explorer {
             boards = Array(boards.prefix(level)) + [arranged(board(scope: scope), at: level)]
         }
         pages.append(page)
+        pointed = nil
         // The page draws itself at the row first, then `arrive()` sets it moving.
     }
 
@@ -329,7 +362,7 @@ final class Explorer {
     private func back(to target: Int) {
         // The list kept up in the meantime, so the line goes home to where its row is now.
         if pages.indices.contains(target), let line = pages[target].line, boards.indices.contains(target) {
-            pages[target].line = boards[target].lines.first { $0.id == line.id } ?? line
+            pages[target] = grown(from: boards[target].rows.first { $0.id == line.id } ?? line, at: target, pages[target])
             pages[target].top = rowTops["\(target)|\(line.id)"] ?? pages[target].top
         }
         let token = UUID(), closed = pages.indices.contains(target) ? pages[target].id : nil
@@ -397,6 +430,9 @@ final class Explorer {
         packetNumber = nil
     }
 
+    /// What is under the line right now. When it changes, something new fades in.
+    func opened(in trace: Trace) -> [String?] { [trace.flow.id.uuidString, stop.map { "\($0)" }, exchangeID?.uuidString, packetNumber.map(String.init)] }
+
     func open(exchange id: UUID?) { exchangeID = id }
     func open(packet number: UInt64?) { packetNumber = number }
 
@@ -432,7 +468,8 @@ final class Explorer {
 
     func refreshRecent() {
         let now = Date(), flows = store.liveFlows
-        recent = LineBoard(flows: flows, from: now.addingTimeInterval(-Span.now.length), to: now, findings: Findings(in: flows))
+        let end = BarAxis.end(of: now, step: Span.now.length / Double(LineBoard.barCount))
+        recent = LineBoard(flows: flows, from: end.addingTimeInterval(-Span.now.length), to: end, isClock: true, findings: Findings(in: flows))
     }
 
     func show(filter: LineBoard.Filter) {
@@ -534,18 +571,42 @@ final class Explorer {
     }
 
     func moveSelection(_ delta: Int) {
-        let lines = boards[level].lines
+        let lines = boards[level].rows
         guard !lines.isEmpty else { return }
-        let current = selection[level].flatMap { id in lines.firstIndex { $0.id == id } }
+        let current = (selection[level] ?? pointed).flatMap { id in lines.firstIndex { $0.id == id } }
         let next = current.map { min(max($0 + delta, 0), lines.count - 1) } ?? (delta > 0 ? 0 : lines.count - 1)
         selection[level] = lines[next].id
+        pointed = nil
+        Highlight.keysMoved()
+    }
+
+    /// The pointer is on a row that is there. One that went away under it can't say that the pointer left.
+    private var isPointing: Bool { isCutting || pointed.map { id in boards[level].rows.contains { $0.id == id } } ?? false }
+
+    /// The pointer is being dragged across the lines, and then no row hears of it.
+    @ObservationIgnored var isCutting = false
+
+    /// The connections behind a line.
+    func flows(of line: LineBoard.Line) -> [NetworkFlow] {
+        let ids = Set(line.flowIDs)
+        return allFlows.filter { ids.contains($0.id) }
+    }
+
+    /// The pointer came to a row, or left the one it was on.
+    func point(at id: String, isInside: Bool, level: Int) {
+        if isInside, pointed != id {
+            pointed = id
+            if selection[level] != id { selection[level] = nil }
+        } else if !isInside, pointed == id {
+            pointed = nil
+        }
     }
 
     func openSelection() {
         isHurried = true
         // Return came before the list caught up with the last key.
         if resortTask != nil { resort(waits: true) }
-        let lines = boards[level].lines
+        let lines = boards[level].rows
         let line = lines.first { $0.id == selection[level] } ?? (isSearching ? lines.first : nil)
         if let line { open(line, at: level) } else { isHurried = false }
     }
@@ -614,6 +675,8 @@ final class Explorer {
         let keptSince: Date?
         let totals: Totals?
         let spanUsesTotals: Bool
+        let branching: LineBoard.Branching
+        let policy: FirewallPolicy
 
         @MainActor init(_ explorer: Explorer, scope: LineBoard.Scope? = nil) {
             let current = scope ?? explorer.currentScope
@@ -631,6 +694,10 @@ final class Explorer {
             keptSince = explorer.keptSince
             totals = explorer.totals
             spanUsesTotals = explorer.spanReach > Span.day.length
+            policy = explorer.store.firewallPolicy
+            // While the question is the same, the lines of an app keep their places too.
+            let shown = explorer.orders[0] == nil ? [] : explorer.boards[0].lines.map { ($0.id, $0.branches.filter { !$0.isRest }.map(\.id)) }
+            branching = LineBoard.Branching(limit: search.isEmpty ? LineBoard.Branching.most : LineBoard.Branching.mostFound, shown: Dictionary(shown, uniquingKeysWith: { first, _ in first }), raises: !explorer.isPointing)
         }
 
         @MainActor func matches(_ explorer: Explorer) -> Bool {
@@ -659,9 +726,9 @@ final class Explorer {
             // Steps, not a slide: bars keep their place until the next one begins.
             let bars = Double(LineBoard.barCount), length = now.timeIntervalSince(first)
             let step = fitsRecord ? max(1, (length / bars).rounded(.up)) : length / bars
-            let end = Date(timeIntervalSinceReferenceDate: (now.timeIntervalSinceReferenceDate / step).rounded(.up) * step)
-            let start = !isFixed && first == asked ? end.addingTimeInterval(-step * bars) : first
-            return LineBoard(flows: flows, scope: scope, filter: filter, search: search, from: start, to: end, known: known, findings: findings)
+            let end = BarAxis.end(of: now, step: step), isClock = !isFixed && first == asked
+            let start = isClock ? end.addingTimeInterval(-step * bars) : first
+            return LineBoard(flows: flows, scope: scope, filter: filter, search: search, from: start, to: end, isClock: isClock, known: known, findings: findings, branching: branching, policy: policy)
         }
 
         /// Totals know the hour and nothing finer, so every bar is a number of whole hours.
@@ -675,7 +742,7 @@ final class Explorer {
             let bars = (end.timeIntervalSince(first) / step).rounded(.up)
             return LineBoard(
                 flows: flows, totals: totals, scope: scope, filter: filter, search: search,
-                from: end.addingTimeInterval(-bars * step), to: end, bars: Int(bars), known: known, findings: findings
+                from: end.addingTimeInterval(-bars * step), to: end, bars: Int(bars), known: known, findings: findings, branching: branching, policy: policy
             )
         }
     }
@@ -689,16 +756,14 @@ final class Explorer {
 
     private func board(scope: LineBoard.Scope) -> LineBoard { Request(self, scope: scope).board }
 
-    /// Known rows keep their order. New ones join below them, above macOS, so nothing slides from under the pointer.
+    /// Known rows keep their order, and new ones join below them. What is worth a look goes to the top, as soon as the
+    /// pointer isn't on a row.
     private func arranged(_ board: LineBoard, at level: Int) -> LineBoard {
         guard let order = orders[level] else {
             orders[level] = board.lines.map(\.id)
             return board
         }
-        let places = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
-        let next = board.reordered { line in
-            line.id == AppParty.macOS.id ? .max : places[line.id] ?? order.count
-        }
+        let next = board.arranged(like: order, raises: !isPointing)
         let present = Set(next.lines.map(\.id))
         // Ids that are gone for now keep their place in case they return.
         orders[level] = next.lines.map(\.id) + order.filter { !present.contains($0) }
@@ -786,6 +851,8 @@ final class Explorer {
     func setVisible(_ isVisible: Bool) {
         guard isVisible != self.isVisible else { return }
         self.isVisible = isVisible
+        // A window that goes away under the pointer doesn't hear that it left.
+        if !isVisible { pointed = nil }
         restTask?.cancel()
         restTask = nil
         if isVisible {

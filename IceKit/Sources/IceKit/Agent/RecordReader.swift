@@ -132,7 +132,13 @@ public struct RecordReader: Sendable {
         var lines = board.lines
         if question.show == .blocked { lines.removeAll { !$0.isBlocked } }
         switch question.order {
-        case .newest, .total: break
+        // The window puts what needs its reader first. Whoever asks for the most traffic gets that, with macOS as a whole at the end.
+        case .newest, .total:
+            if question.show == .toLookAt { break }
+            lines.sort { a, b in
+                let isLast = a.id == AppParty.macOS.id
+                return isLast != (b.id == AppParty.macOS.id) ? !isLast : (a.bytes, b.id) > (b.bytes, a.id)
+            }
         case .sent: lines.sort { $0.sent > $1.sent }
         case .received: lines.sort { $0.bytes &- $0.sent > $1.bytes &- $1.sent }
         }

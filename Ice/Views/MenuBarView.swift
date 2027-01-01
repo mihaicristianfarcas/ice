@@ -34,13 +34,16 @@ struct MenuBarView: View {
             .settles(on: board.flagged > 0)
             .padding(.horizontal, Self.margin)
             .padding(.vertical, Theme.near)
-            ForEach(board.lines.prefix(5)) { line in
-                MenuLine(line: line, axis: board.axis) {
-                    openMain()
-                    store.explorer.openRecent(line)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(board.lines.prefix(5)) { line in
+                    MenuLine(line: line, axis: board.axis) {
+                        openMain()
+                        store.explorer.openRecent(line)
+                    }
+                    .transition(.appear)
                 }
-                .transition(.appear)
             }
+            .highlighted()
             HStack {
                 Text("Mode").font(Theme.body).foregroundStyle(Theme.muted)
                 Spacer()

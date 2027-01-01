@@ -100,14 +100,20 @@ nonisolated enum Theme {
     static let faded = 0.85
     static let disabled = 0.45
     /// Hover, press, and things that step aside.
-    static let fast = Animation.easeOut(duration: 0.15)
+    static let fast = Animation.easeOut(duration: fastSeconds)
+    static let fastSeconds = 0.15
     /// Something new to read.
     static let enter = Animation.smooth(duration: enterSeconds)
     static let enterSeconds = 0.24
+    /// A highlight going on to the next row, or a mark to the next stop. It is nearly there at once and then slows down, so it
+    /// keeps up with a pointer.
+    static let follow = Animation.timingCurve(0.23, 1, 0.32, 1, duration: enterSeconds)
     /// The same for what the system animates by itself. Everything that changes every second has to go that way: for its
     /// own animations SwiftUI works out every frame in this process, up to 120 a second.
-    static var enterCurve: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.2, 0, 0, 1) }
+    static var enterCurve: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1) }
     static let frameRate = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+    /// For bars that drift with the clock. They move a few pixels in a second, so more would cost and not show.
+    static let driftRate = CAFrameRateRange(minimum: 10, maximum: 30, preferred: 15)
     /// The same, once what was there before has stepped aside. Two things to read never cross-fade on one spot.
     static let enterAfter = enter.delay(0.12)
     /// A line travelling. No bounce, and it can be turned around at any point.
@@ -149,8 +155,13 @@ extension AnyTransition {
     static var appear: AnyTransition { appear(Theme.enter) }
     /// Not `.identity` for what leaves: with that it stood there in full until the new words had faded in.
     static func appear(_ animation: Animation) -> AnyTransition {
-        .asymmetric(insertion: .opacity.animation(animation), removal: .opacity.animation(.linear(duration: 0.001)))
+        .asymmetric(insertion: .opacity.animation(animation), removal: gone)
     }
+    /// The same for the next one in a row, which comes from the side it lies on.
+    static func appear(from side: CGFloat) -> AnyTransition {
+        .asymmetric(insertion: .opacity.combined(with: .offset(x: side)).animation(Theme.enter), removal: gone)
+    }
+    private static var gone: AnyTransition { .opacity.animation(.linear(duration: 0.001)) }
 }
 
 /// For what changes now and then. What changes every second stays still, or is drawn by `MovingBars`.

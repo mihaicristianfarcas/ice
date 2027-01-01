@@ -22,7 +22,10 @@ struct PacketPanel: View {
                         LayerButton(layer: layer, isCurrent: layer.id == current?.id) { chosen = layer.id }
                     }
                 }
+                .highlighted()
                 .frame(width: Self.layerWidth, alignment: .leading)
+                // Its rows are taller than the facts beside them, and the first words of both stand on one line.
+                .padding(.top, (LineGeometry.nameLine - Theme.control) / 2)
                 if let current {
                     VStack(alignment: .leading, spacing: Theme.apart) {
                         FactList(facts: current.fields.map { FlowStory.Fact($0.name, $0.value) })
@@ -47,19 +50,18 @@ private struct LayerButton: View {
     let layer: PacketSection
     let isCurrent: Bool
     let action: () -> Void
-    @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
             Text(layer.title)
                 .font(Theme.name)
-                .foregroundStyle(isCurrent ? Theme.accent : isHovered ? Theme.text : Theme.muted)
+                .foregroundStyle(isCurrent ? Theme.accent : Theme.muted)
+                .animation(Theme.fast, value: isCurrent)
                 .lineLimit(2)
-                .frame(maxWidth: .infinity, minHeight: Theme.control, alignment: .topLeading)
-                .contentShape(.rect)
+                .padding(.vertical, Theme.tight)
+                .frame(maxWidth: .infinity, minHeight: Theme.control, alignment: .leading)
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .buttonStyle(RowButtonStyle(isSelected: isCurrent))
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
     }
 }

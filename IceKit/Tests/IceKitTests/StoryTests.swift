@@ -474,6 +474,168 @@ struct LineBoardTests {
         }
     }
 
+    private func branched(
+        _ flows: [NetworkFlow], filter: LineBoard.Filter = .all, search: String = "", known: Set<String>? = nil, by branching: LineBoard.Branching = .init()
+    ) -> LineBoard {
+        LineBoard(flows: flows, filter: filter, search: search, from: t0, to: end, known: known, branching: branching)
+    }
+
+    @Test("An app has a line for each of its sites, and together they are all of it")
+    func branches() throws {
+        let service = program("timed", "/usr/libexec/timed", signing: .apple)
+        let flows = [
+            flow(at: 1, in: 90_000), flow(to: "cdn.example.com", at: 2, in: 10), flow(to: "other.example.net", at: 3, in: 500_000, state: .blocked),
+            lookup("idle.example", answer: nil, at: 4, by: browser), flow(tool, at: 5), flow(service, at: 6), flow(service, to: "time.example.org", at: 7)
+        ]
+        let home = branched(flows), app = try #require(home.lines.first)
+        #expect(app.branches.map(\.place) == ["other.example.net", "example.com"], "Most first, and no lookup beside real sites")
+        #expect(app.branches.map(\.isBlocked) == [true, false] && app.branches.allSatisfy { $0.others == 0 && !$0.isRest })
+        #expect(app.branches[0].opens == .flow(flows[2].id) && app.branches[1].opens == .flow(flows[1].id), "A click opens the connection itself")
+        #expect(app.branches.reduce(0) { $0 + $1.connections } == 3)
+        #expect(home.lines[1].branches.count == 1 && home.lines[2].branches.isEmpty, "macOS stays one line")
+        #expect(home.rows.count == 4 && Set(home.rows.map(\.id)).count == 4)
+
+        // The page of the app has the same lines under the same IDs, and the rest of the board is what it was.
+        let page = board(flows, scope: .app(app.app.id))
+        #expect(Set(app.branches.map(\.id)).isSubset(of: page.lines.map(\.id)))
+        let plain = board(flows)
+        #expect(plain.lines.map(\.id) == home.lines.map(\.id) && plain.whole == home.whole && plain.total == home.total && plain.rows == plain.lines)
+        #expect(branched([lookup("idle.example", answer: nil, at: 4, by: browser)]).rows.map(\.site) == [.lookups])
+
+        let found = branched(flows, search: "birch"), pairs = board(flows, search: "birch")
+        #expect(found.lines.count == 1 && Set(found.rows.map(\.id)) == Set(pairs.lines.map(\.id)), "A search finds the same, lookups too")
+        #expect(found.matches == 3 && pairs.matches == 3 && branched(flows, search: "other").rows.map(\.place) == ["other.example.net"])
+    }
+
+    @Test("An app with many sites gets a few lines, and the last one stands for all the others")
+    func manyBranches() throws {
+        let odd = [warning(.unsignedBinary, .critical)]
+        let flows = (0..<30).map { flow(to: "site\($0).example", ip: "203.0.113.\($0 + 1)", at: Double($0), in: UInt64(30 - $0) * 10_000, flags: $0 == 29 ? odd : []) }
+        let app = try #require(branched(flows).lines.first), rest = try #require(app.branches.last)
+        #expect(app.branches.count == LineBoard.Branching.most && app.branches.dropLast().allSatisfy { !$0.isRest })
+        #expect(rest.isRest && rest.place == "23 more sites" && rest.opens == .scope(.app(app.app.id)))
+        #expect(app.branches.reduce(0) { $0 + $1.bytes } == app.bytes && Set(app.branches.flatMap(\.flowIDs)) == Set(flows.map(\.id)))
+        #expect(app.branches.first?.flag != nil && rest.flag == nil, "What is worth a look isn’t folded away")
+        #expect(branched(Array(flows.prefix(8))).rows.count == 8 && branched(Array(flows.prefix(9))).rows.last?.place == "2 more sites")
+    }
+
+    @Test("A site keeps its place when another one overtakes it")
+    func branchesStay() throws {
+        let first = [flow(at: 1, in: 9_000), flow(to: "other.example.net", at: 2, in: 5_000)]
+        let before = try #require(branched(first).lines.first)
+        let shown = [before.id: before.branches.map(\.id)]
+        let later = first + [flow(to: "other.example.net", at: 3, in: 900_000), flow(to: "third.example.org", at: 4, in: 9_000_000)]
+        let after = try #require(branched(later, by: .init(shown: shown)).lines.first)
+        #expect(after.branches.map(\.id).prefix(2) == before.branches.map(\.id).prefix(2) && after.branches.last?.place == "third.example.org")
+        #expect(branched(later).lines[0].branches.map(\.place).first == "third.example.org", "A new question has a new order")
+        let full = try #require(branched(later, by: .init(limit: 3, shown: shown)).lines.first)
+        #expect(full.branches.count == 3 && Array(full.branches.map(\.id).prefix(2)) == shown[before.id])
+    }
+
+    @Test("What needs the reader comes first, the worst before the rest, and then whoever moved the most")
+    func urgentFirst() throws {
+        let odd = [warning(.beaconing)], worst = [warning(.unsignedBinary, .critical)]
+        let service = program("timed", "/usr/libexec/timed", signing: .apple)
+        let flows = [
+            flow(at: 1, in: 9_000_000), flow(to: "small.example.net", at: 2, in: 10, flags: odd), flow(to: "worst.example.org", at: 3, in: 5, flags: worst),
+            flow(to: "big.invalid", at: 4, in: 50_000_000), flow(tool, at: 5, in: 90_000_000), flow(service, at: 6)
+        ]
+        let home = branched(flows), app = try #require(home.lines.first)
+        #expect(home.lines.map(\.app.id) == [AppParty.of(browser).id, AppParty.of(tool).id, AppParty.macOS.id])
+        #expect(app.branches.map(\.place) == ["worst.example.org", "small.example.net", "big.invalid", "api.example.com"])
+        #expect(board(flows, scope: .app(app.app.id)).lines.map(\.id) == app.branches.map(\.id), "The page of the app has the same order")
+        // macOS is the last line only while nothing is wrong with it.
+        #expect(branched([flow(at: 1), flow(service, at: 2, flags: worst)]).lines.first?.id == AppParty.macOS.id)
+    }
+
+    @Test("A line that turns out to be worth a look goes to the top, but not from under the pointer")
+    func urgentRises() throws {
+        let before = [flow(at: 1, in: 9_000), flow(to: "other.example.net", at: 2, in: 5_000), flow(tool, at: 3, in: 900_000)]
+        let first = branched(before), order = first.lines.map(\.id), browserID = AppParty.of(browser).id
+        #expect(order.last == browserID)
+        let shown = Dictionary(uniqueKeysWithValues: first.lines.map { ($0.id, $0.branches.map(\.id)) })
+        let later = before + [flow(to: "other.example.net", at: 4, flags: [warning(.unsignedBinary, .critical)])]
+
+        let held = branched(later, by: .init(shown: shown, raises: false)).arranged(like: order, raises: false)
+        #expect(held.lines.map(\.id) == order && held.lines.last?.branches.map(\.id) == shown[browserID])
+        let raised = branched(later, by: .init(shown: shown)).arranged(like: order, raises: true)
+        #expect(raised.lines.first?.id == browserID && raised.lines.first?.branches.first?.place == "other.example.net")
+    }
+
+    @Test("Cutting a line keeps this app from that place, and nobody else, and from nowhere else")
+    func cutting() throws {
+        let helper = program("Birch Helper", "/Applications/Birch.app/Contents/Frameworks/Birch Helper.app/Contents/MacOS/Birch Helper")
+        let flows = [flow(at: 1), flow(helper, at: 2), flow(to: "cdn.example.net", at: 3), flow(tool, at: 4), flow(to: nil, ip: "198.51.100.7", at: 5, organization: nil)]
+        func lines(_ policy: FirewallPolicy? = nil) -> [LineBoard.Line] {
+            LineBoard(flows: flows, from: t0, to: t0.addingTimeInterval(300), branching: .init(), policy: policy).rows
+        }
+        func own(_ line: LineBoard.Line) -> [NetworkFlow] { flows.filter { line.flowIDs.contains($0.id) } }
+        let line = try #require(lines().first { $0.place == "api.example.com" && $0.app.name == "Birch" }), cut = try #require(Cut(line, flows: own(line)))
+        #expect(cut.rules.count == 2 && cut.rules.allSatisfy { $0.action == .block && $0.domainPattern == "api.example.com" })
+        #expect(Cut.words([cut]) == "Birch can’t reach api.example.com any more.")
+
+        let policy = FirewallPolicy(mode: .enforceRules, rules: cut.rules)
+        let kept = flows.map { policy.cuts($0, at: t0) }
+        #expect(kept == [true, true, false, false, false])
+        let after = lines(policy).filter(\.isCut).map(\.id), before = lines().filter(\.isCut)
+        #expect(after == [line.id] && before.isEmpty)
+        let watching = lines(FirewallPolicy(mode: .observeOnly, rules: cut.rules))
+        #expect(watching.filter(\.isCut).isEmpty, "While Ice only watches, nothing is kept from anybody")
+        let allow = FirewallRule(name: "Allow", action: .allow, domainPattern: "example.com")
+        let allowed = lines(FirewallPolicy(mode: .enforceRules, rules: [allow] + cut.rules))
+        #expect(allowed.filter(\.isCut).isEmpty, "The first rule that fits decides")
+
+        let address = try #require(lines().first { $0.place == "198.51.100.7" })
+        let byAddress = Cut(address, flows: own(address))
+        #expect(byAddress?.rules.map(\.ipOrCIDR) == ["198.51.100.7"])
+    }
+
+    @Test("A site with several hosts is cut as a whole, and one host alone by its own name")
+    func cuttingSites() throws {
+        let flows = [flow(at: 1), flow(to: "cdn.example.com", at: 2, state: .active)], line = try #require(branched(flows).rows.first)
+        let cut = try #require(Cut(line, flows: flows))
+        #expect(cut.rules.map(\.domainPattern) == ["example.com"] && cut.place == line.place)
+        #expect(Cut.words([cut]).hasSuffix("What is open already goes on."))
+        let one = FirewallPolicy(mode: .enforceRules, rules: [FirewallRule(name: "One", action: .block, domainPattern: "cdn.example.com")])
+        #expect(LineBoard(flows: flows, from: t0, to: t0.addingTimeInterval(300), branching: .init(), policy: one).rows.map(\.isCut) == [false], "One host is still open")
+    }
+
+    @Test("A line to one address nearby can be cut, for that address only")
+    func cuttingNearby() throws {
+        let flows = [flow(to: nil, ip: "192.168.1.20", at: 1), flow(to: nil, ip: "192.168.1.20", at: 2)]
+        let cut = try #require(Cut(branched(flows).rows[0], flows: flows))
+        #expect(cut.rules.map(\.ipOrCIDR) == ["192.168.1.20"] && cut.place == "192.168.1.20" && cut.rules[0].domainPattern == nil)
+        let policy = FirewallPolicy(mode: .enforceRules, rules: cut.rules)
+        #expect(policy.cuts(flows[0], at: t0) && !policy.cuts(flow(to: nil, ip: "192.168.1.21"), at: t0))
+    }
+
+    @Test("Nothing is cut where a rule wouldn’t do what the line shows")
+    func cuttingNothing() throws {
+        let service = program("timed", "/usr/libexec/timed", signing: .apple), nobody = program("Unknown Process", "")
+        func cut(_ flows: [NetworkFlow], limit: Int = LineBoard.Branching.most) -> [Cut?] {
+            branched(flows, by: .init(limit: limit)).rows.map { line in Cut(line, flows: flows.filter { line.flowIDs.contains($0.id) }) }
+        }
+        #expect(cut([flow(service, at: 1)]) == [nil], "macOS as a whole")
+        #expect(cut([flow(nobody, at: 1)]) == [nil], "Nobody knows who it was")
+        #expect(cut([lookup("idle.example", answer: nil, at: 1, by: browser)]) == [nil])
+        #expect(cut([flow(to: "phone.local.", ip: "192.168.1.20", at: 1)]) == [nil], "Something nearby with a name, and its address changes")
+        #expect(cut([flow(to: nil, ip: "192.168.1.20", at: 1), flow(to: nil, ip: "192.168.1.21", at: 2)]) == [nil], "Two things nearby")
+        #expect(cut([flow(to: nil, ip: "127.0.0.1", at: 1)]) == [nil], "This Mac")
+        #expect(cut([flow(to: nil, ip: "198.51.100.7", at: 1), flow(to: nil, ip: "198.51.100.8", at: 2)]) == [nil], "A company with several addresses has more")
+        let many = (0..<4).map { flow(to: "site\($0).example", at: Double($0)) }
+        #expect(cut(many, limit: 2).last == .some(nil), "The line that stands for the rest")
+    }
+
+    @Test("The list of what there is to look at shows only the sites that are")
+    func flaggedBranches() {
+        let odd = [warning(.unsignedBinary, .critical)]
+        let flows = [flow(at: 1), flow(to: "other.example.net", at: 2, flags: odd), flow(to: "third.example.org", at: 3)]
+        let list = branched(flows, filter: .flagged)
+        #expect(list.rows.map(\.place) == ["other.example.net"] && list.rows[0].opens == .flow(flows[1].id))
+        let known: Set<String> = [LineBoard.knownKey(app: browser.appKey, site: SiteParty.of(flows[0]).id)]
+        #expect(Set(branched(flows, filter: .new, known: known).rows.map(\.place)) == ["other.example.net", "third.example.org"])
+    }
+
     @Test("New means not seen before, and nothing is called new without a day of history")
     func newness() {
         let flows = [flow(), flow(to: "a.fresh.example", at: 4)]
@@ -591,6 +753,27 @@ struct LineBoardTests {
             // The newest one may still have grown.
             #expect(Array(one.bars.dropFirst(Int(moved.rounded())).dropLast()) == Array(two.bars.prefix(29 - Int(moved.rounded()))))
         }
+    }
+
+    @Test("Bars glide on with the clock, and the next one begins without a jump")
+    func barsDrift() {
+        let step = 10.0 / 3, count = 90
+        let now = Date(timeIntervalSinceReferenceDate: 790_000_001.3), end = BarAxis.end(of: now, step: step)
+        #expect(end >= now && end.timeIntervalSince(now) < step)
+        let axis = BarAxis(start: end.addingTimeInterval(-step * Double(count)), width: step, isClock: true)
+        let next = BarAxis(start: axis.start.addingTimeInterval(step), width: step, isClock: true)
+        #expect(abs(axis.drift(at: end.addingTimeInterval(-step), over: count)) < 0.001)
+        #expect(abs(axis.drift(at: end.addingTimeInterval(-step / 2), over: count) - 0.5) < 0.001)
+        // One bar further with the next axis is the same place, also when that one comes a little late.
+        for late in [0.0, 0.4, 1.1] {
+            let date = end.addingTimeInterval(late)
+            #expect(abs(axis.drift(at: date, over: count) - 1 - next.drift(at: date, over: count)) < 0.001)
+        }
+        #expect(axis.drift(at: .distantFuture, over: count) == 2 && axis.drift(at: .distantPast, over: count) == 0)
+        // Those that end now, or a while ago, stay where they are.
+        #expect(BarAxis(start: axis.start, width: step).drift(at: end, over: count) == 0)
+        #expect(BarAxis(start: .distantPast, width: 0, isClock: true).drift(at: now, over: 0).isFinite)
+        #expect(LineBar.joined(Array(repeating: .empty, count: count), on: axis, by: 3).axis.isClock)
     }
 
     @Test("Bars are joined however few there are")

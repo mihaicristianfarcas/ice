@@ -21,6 +21,9 @@ struct ScopePage: View {
         let isHighlighted = travels && !isOpen && explorer.selection[index] == page.line?.id
         let board = kept?.board ?? (explorer.boards.indices.contains(index + 1) ? explorer.boards[index + 1] : .empty)
         let whole = board.whole
+        // In the list of apps it began in a point beside the name, with a curve that straightens on the way.
+        let hasEnds = travels && origin == .everything, lift = travels && !isOpen ? page.nameOffset : 0
+        let color = page.line.map { $0.color(isLit: isHighlighted) } ?? Theme.faint
 
         ZStack(alignment: .topLeading) {
             if kept != nil {
@@ -41,13 +44,17 @@ struct ScopePage: View {
                         LineName(line: line, scope: origin)
                             .animation(isOpen ? Theme.fast : Theme.enterAfter) { $0.opacity(isOpen ? 0 : 1) }
                             .accessibilityHidden(true)
-                        name.animation(isOpen ? Theme.enterAfter : Theme.fast) { $0.opacity(isOpen ? 1 : 0) }
+                        name(rowShare: 0).animation(isOpen ? Theme.enterAfter : Theme.fast) { $0.opacity(isOpen ? 1 : 0) }
                     } else {
-                        name
+                        name(rowShare: travels && !isOpen ? 1 : 0)
                     }
                 }
+                .frame(width: LineGeometry.nameWidth(in: origin), height: Theme.heading, alignment: .leading)
+                .background { if page.group != nil { Theme.page.padding(.leading, -Theme.near) } }
+                .offset(y: lift)
+                .opacity(explorer.hasName(page) ? 1 : 0)
                 .frame(width: LineGeometry.nameWidth, alignment: .leading)
-                Trail(bars: whole.bars, axis: board.axis, isShown: !isCovered)
+                Trail(bars: whole.bars, axis: board.axis, isShown: !isCovered, line: hasEnds && !isOpen ? color : Theme.faint, hasEnds: hasEnds && !isOpen)
                 ZStack(alignment: .trailing) {
                     // These animations hold only the opacity, so both words stay with their line while it travels.
                     if let line = page.line {
@@ -64,7 +71,20 @@ struct ScopePage: View {
                 .frame(width: LineGeometry.hostWidth, alignment: .trailing)
             }
             .frame(width: width, height: LineGeometry.rowHeight)
-            .background { TravellingGround(highlight: isHighlighted ? 1 : 0).padding(.horizontal, -Theme.near) }
+            .background(alignment: .leading) {
+                if hasEnds {
+                    Strand(from: LineGeometry.rowHeight / 2 + lift, to: LineGeometry.rowHeight / 2)
+                        .stroke(color, lineWidth: LineGeometry.hairline)
+                        .frame(width: LineGeometry.fan.upperBound - LineGeometry.fan.lowerBound)
+                        .overlay(alignment: .leading) { LineEnd().offset(x: -LineGeometry.end / 2, y: lift) }
+                        .offset(x: LineGeometry.fan.lowerBound)
+                        .opacity(isOpen ? 0 : 1)
+                }
+            }
+            .background {
+                TravellingGround(highlight: isHighlighted ? 1 : 0, inset: page.group != nil ? LineGeometry.fan.upperBound + Theme.near : 0)
+                    .padding(.horizontal, -Theme.near)
+            }
             .allowsHitTesting(false)
             .overlay {
                 if kept == nil, !isOpen { TurnAround { explorer.arrive(page) }.padding(.horizontal, -Theme.near) }
@@ -79,8 +99,8 @@ struct ScopePage: View {
         }
     }
 
-    private var name: some View {
-        HStack(spacing: Theme.near) {
+    private func name(rowShare: Double) -> some View {
+        TravellingName(title: page.title, flag: page.origin == .everything ? (page.group ?? page.line)?.flag : nil, rowShare: rowShare) {
             if let line = page.line {
                 AppMark(app: line.app)
             } else if let path = page.iconPath {
@@ -88,9 +108,8 @@ struct ScopePage: View {
             } else {
                 SymbolMark(name: "globe")
             }
-            Text(page.title).font(Theme.name).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
-                .accessibilityAddTraits(.isHeader)
         }
+        .accessibilityAddTraits(.isHeader)
     }
 
     private func count(_ whole: LineBoard.Whole) -> String {

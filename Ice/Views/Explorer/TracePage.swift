@@ -21,7 +21,9 @@ struct TracePage: View {
             ZStack(alignment: .topLeading) {
                 if kept == nil {
                     ScrollView {
-                        inside(trace)
+                        ZStack(alignment: .topLeading) { inside(trace) }
+                            // However it was opened: by a click, a key, or a button below.
+                            .animation(Theme.enter, value: explorer.opened(in: trace))
                             .pageMargins(width: width)
                             .padding(.vertical, Theme.section)
                     }
@@ -36,7 +38,7 @@ struct TracePage: View {
 
                 OpenLine(
                     openness: travels && !isOpen ? 0 : 1, top: travels && !isOpen ? page.top : ExplorerView.headTop,
-                    width: width, line: page.line, isSelected: explorer.selection[index] == page.line?.id, scope: page.origin,
+                    width: width, isSelected: explorer.selection[index] == page.line?.id, page: page, hasName: explorer.hasName(page),
                     trace: trace, stop: kept == nil ? explorer.stop : nil, isOpen: isOpen, pick: pick,
                     openApp: { explorer.openApp() }, openSite: { explorer.openSite() },
                     turnAround: kept == nil && !isOpen ? { explorer.arrive(page) } : nil
@@ -65,13 +67,11 @@ struct TracePage: View {
 
     /// One thing at a time: the sentence, or one stop, or one thing inside it.
     @ViewBuilder private func inside(_ trace: Explorer.Trace) -> some View {
-        let enter = AnyTransition.asymmetric(
-            insertion: .opacity.combined(with: .offset(x: explorer.reducesMotion ? 0 : CGFloat(explorer.stepDirection) * Theme.near)), removal: .identity
-        )
+        let enter = AnyTransition.appear(from: explorer.reducesMotion ? 0 : CGFloat(explorer.stepDirection) * Theme.near)
         if let id = explorer.exchangeID, let exchange = trace.flow.httpExchanges.first(where: { $0.id == id }) {
             ExchangePanel(exchange: exchange).id(id).transition(enter)
         } else if let number = explorer.packetNumber, let row = store.snifferStore.rows.first(where: { $0.number == number }) {
-            PacketPanel(row: row, isReceived: RecordingScope.isReceived(row.decoded, in: trace.flow)).transition(enter)
+            PacketPanel(row: row, isReceived: RecordingScope.isReceived(row.decoded, in: trace.flow)).id(number).transition(enter)
         } else if let stop = explorer.stop.flatMap(trace.story.stop) {
             StopPanel(store: store, trace: trace, stop: stop).id("\(trace.flow.id)\(stop.kind)").transition(enter)
         } else {

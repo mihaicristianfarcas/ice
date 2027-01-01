@@ -11,40 +11,101 @@ struct LineRow: View {
     let isLifted: Bool
     /// Its list isn't under another page.
     let isShown: Bool
+    var start = Start.name
+    /// The pointer or the arrow keys are on it.
+    var isLit = false
+    /// The pointer came to it or left it.
+    let point: (Bool) -> Void
+    /// How much higher or lower the point beside the app is, where the line comes from.
+    var lift: CGFloat?
     let open: () -> Void
+    @Environment(Cutter.self) private var cutter: Cutter?
+
+    private var isCut: Bool { line.isCut || cutter?.pending.contains(line.id) == true }
+
+    /// What is before the line: its name, the room for a name that `LineGroup` draws, or nothing, where it is one of several.
+    enum Start { case name, bare, branch }
 
     var body: some View {
         Button(action: open) {
             HStack(spacing: Theme.near) {
-                LineName(line: line, scope: scope)
-                    .frame(width: LineGeometry.nameWidth, alignment: .leading)
-                Trail(bars: line.bars, axis: axis, isShown: isShown)
-                LineHost(line: line, scope: scope)
+                if start != .branch {
+                    ZStack { if start == .name { LineName(line: line, scope: scope) } }
+                        .frame(width: LineGeometry.nameWidth, alignment: .leading)
+                }
+                Trail(bars: line.bars, axis: axis, isShown: isShown, line: scope == .everything ? line.color(isLit: isLit) : Theme.faint, hasEnds: scope == .everything,
+                      isCut: isCut, isLent: cutter?.drawn.contains(line.id) == true)
+                    .onGeometryChange(for: Cutter.Place.self) { [lift] in Cutter.Place(trail: $0.frame(in: .named(Highlight.space)), lift: lift) } action: {
+                        cutter?.place(line, axis: axis, at: $0)
+                    }
+                    .onChange(of: line) { cutter?.renew(line, axis: axis) }
+                LineHost(line: line, scope: scope, isCut: isCut)
                     .frame(width: LineGeometry.hostWidth, alignment: .trailing)
             }
             .frame(height: LineGeometry.rowHeight)
             .opacity(isLifted ? 0 : 1)
         }
-        .buttonStyle(RowButtonStyle(isSelected: isSelected, isEmpty: isLifted))
+        .buttonStyle(RowButtonStyle(isSelected: isSelected, isEmpty: isLifted, point: point))
+        .padding(.leading, start == .branch ? LineGeometry.fan.upperBound + Theme.near : 0)
+        .contextMenu { if let cutter, canChange { Button(isCut ? "Allow again" : "Block") { cutter.change(line) } } }
+        .onDisappear { cutter?.forget(line.id) }
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityLabel(spoken)
         .accessibilityAction(.default, open)
+        .accessibilityActions { if let cutter, canChange { Button(isCut ? "Allow again" : "Block") { cutter.change(line) } } }
     }
+
+    /// Lines that stand for several places open, and there each of them has its own.
+    private var canChange: Bool { line.others == 0 && !line.isRest && line.id != AppParty.macOS.id && line.site != .lookups }
 
     private var spoken: String {
         var parts = [line.app.name, line.site == .lookups ? line.place : "to \(line.host)"]
         if line.others > 0 { parts.append(LineHost.more(line, scope: scope)) }
         parts.append(PlainWords.bytes(line.bytes))
         if let flag = line.flag { parts.append(PlainWords.reason(flag.kind)) }
-        if line.isBlocked { parts.append("some blocked") }
+        if isCut { parts.append("blocked") } else if line.isBlocked { parts.append("some blocked") }
         return parts.joined(separator: ", ")
+    }
+}
+
+/// The app on its way between its row and the top of its page. In the list it stands higher when there is a reason to look
+/// under it, and leaves that behind.
+struct TravellingName<Mark: View>: View {
+    let title: String
+    let flag: AnomalyFlag?
+    /// From 1 in the list to 0 on the page.
+    let rowShare: Double
+    var isHovered = false
+    @ViewBuilder let mark: Mark
+
+    var body: some View {
+        HStack(spacing: Theme.near) {
+            mark
+            ZStack(alignment: .leading) {
+                Text(title)
+                    .font(Theme.name)
+                    .foregroundStyle(isHovered ? Theme.accent : Theme.text)
+                    .truncationMode(.middle)
+                    .offset(y: flag == nil ? 0 : -LineGeometry.nameRise * rowShare)
+                if let flag {
+                    Text(PlainWords.reason(flag.kind))
+                        .font(Theme.small)
+                        .foregroundStyle(flag.severity == .critical ? Theme.danger : Theme.attention)
+                        .offset(y: LineGeometry.detailDrop)
+                        .opacity(rowShare)
+                        .accessibilityHidden(true)
+                }
+            }
+            .lineLimit(1)
+        }
     }
 }
 
 struct LineName: View {
     let line: LineBoard.Line
     let scope: LineBoard.Scope
+    var isHovered = false
 
     /// Inside an app every line starts there, so the start says how much instead of who, once more.
     static func isAmount(_ scope: LineBoard.Scope) -> Bool { if case .app = scope { true } else { false } }
@@ -57,7 +118,7 @@ struct LineName: View {
                 Text(isAmount ? PlainWords.bytes(line.bytes) : line.app.name)
                     .font(isAmount ? Theme.body : Theme.name)
                     .monospacedDigit()
-                    .foregroundStyle(isAmount ? Theme.muted : Theme.text)
+                    .foregroundStyle(isHovered ? Theme.accent : isAmount ? Theme.muted : Theme.text)
             } words: {
                 Text($0).foregroundStyle(line.flag?.severity == .critical ? Theme.danger : Theme.attention)
             }
@@ -92,6 +153,7 @@ private struct WithDetail<Kind: Hashable, Name: View, Words: View>: View {
 struct LineHost: View {
     let line: LineBoard.Line
     let scope: LineBoard.Scope
+    var isCut = false
 
     var body: some View {
         let isAmount = Self.isAmount(line, scope: scope)
@@ -99,7 +161,7 @@ struct LineHost: View {
             Text(isAmount ? PlainWords.bytes(line.bytes) : line.place)
                 .font(Theme.body)
                 .monospacedDigit()
-                .foregroundStyle(isAmount ? Theme.muted : Theme.text)
+                .foregroundStyle(isAmount || line.isRest || isCut || line.isCut ? Theme.muted : Theme.text)
                 .truncationMode(.middle)
         } words: {
             switch $0 {
@@ -113,6 +175,7 @@ struct LineHost: View {
     private enum Detail { case blocked, someBlocked, more }
 
     private var detail: Detail? {
+        if isCut || line.isCut { return .blocked }
         if line.isBlocked { return line.blocked < line.connections ? .someBlocked : .blocked }
         return line.others > 0 ? .more : nil
     }

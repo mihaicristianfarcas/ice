@@ -19,8 +19,16 @@ struct PacketsWindow: View {
             let width = max(480, proxy.size.width - 2 * Theme.margin)
             ZStack(alignment: .topLeading) {
                 Theme.page
-                list(width: width).opacity(opened == nil ? 1 : 0).allowsHitTesting(opened == nil).accessibilityHidden(opened != nil)
-                if let row { packet(row, width: width).transition(.opacity) }
+                // One screen leaves before the other arrives.
+                list(width: width)
+                    .opacity(opened == nil ? 1 : 0)
+                    .animation(opened == nil ? Theme.enterAfter : Theme.fast, value: opened == nil)
+                    .allowsHitTesting(opened == nil)
+                    .accessibilityHidden(opened != nil)
+                if let row {
+                    packet(row, width: width)
+                        .transition(.asymmetric(insertion: .opacity.animation(Theme.enterAfter), removal: .opacity.animation(Theme.fast)))
+                }
             }
         }
         .ignoresSafeArea()
@@ -73,7 +81,7 @@ struct PacketsWindow: View {
                 rows(width: width).transition(.appear)
             }
         }
-        .settles(on: [problem, sniffer.displayFilterError])
+        .settles(on: [problem, sniffer.displayFilterError, "\(sniffer.filteredRows.isEmpty)"])
         .padding(.horizontal, Theme.margin)
         .padding(.top, ExplorerView.headTop)
     }
@@ -96,6 +104,7 @@ struct PacketsWindow: View {
                     }
                 }
             }
+            .highlighted()
             .pageMargins(width: width)
             .padding(.top, Theme.near)
             .padding(.bottom, Theme.section)
@@ -218,9 +227,12 @@ struct PacketsWindow: View {
                         if case .tcp? = row.decoded.transport { conversationButton(row) }
                         else if case .udp? = row.decoded.transport { conversationButton(row) }
                     }
+                    // The next packet fades in like the first one did.
+                    .id(row.number)
                     .transition(.appear)
                 }
             }
+            .animation(Theme.enter, value: [Int(truncatingIfNeeded: row.number), conversation == nil ? 0 : 1])
             .pageMargins(width: width)
             .padding(.top, ExplorerView.titleTop)
             .padding(.bottom, Theme.section)
@@ -291,7 +303,7 @@ private struct ConversationPanel: View {
                 .foregroundStyle(Theme.muted)
             HStack(spacing: Theme.near) {
                 CopyButton(title: "Copy") { stream.segments.map { "\(side($0)):\n\(content($0).text)" }.joined(separator: "\n\n") }
-                Button(showsBytes ? "Show as text" : "Show as bytes") { showsBytes.toggle() }
+                Button(showsBytes ? "Show as text" : "Show as bytes") { showsBytes.toggle() }.renewed(on: showsBytes)
             }
             .buttonStyle(.quiet)
             if stream.segments.isEmpty {
@@ -301,7 +313,7 @@ private struct ConversationPanel: View {
                 ForEach(stream.segments) { segment in
                     VStack(alignment: .leading, spacing: Theme.tight) {
                         Text("\(side(segment)) \(PlainWords.bytes(UInt64(segment.data.count)))").font(Theme.name).foregroundStyle(Theme.text)
-                        CodeBlock(content: content(segment))
+                        CodeBlock(content: content(segment)).renewed(on: showsBytes)
                     }
                 }
             }

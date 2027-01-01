@@ -42,10 +42,39 @@ public struct LineBoard: Hashable, Sendable {
         public let isNew: Bool
         /// Where a click leads.
         public let opens: Destination
+        /// What the line is made of: one line for each site, as many as were asked for with ``Branching``.
+        public internal(set) var branches: [Line] = []
+        /// The reader's rules keep the app from everywhere this line goes. What is drawn on it was before that.
+        public let isCut: Bool
+        /// Stands for the sites that got no line of their own, so that none is missing.
+        public internal(set) var isRest = false
 
+        /// What there is to see and to open of it.
+        public var rows: [Line] { branches.isEmpty ? [self] : branches }
         public var isBlocked: Bool { blocked > 0 }
+        /// What needs the reader comes first, the worst before the rest. Within the same urgency, whoever moved the most.
+        public var urgency: Int { LineBoard.urgency(of: flag) }
         /// Where it goes, in words. Asking for a name isn't going there, and the connection that did may be the next line.
         public var place: String { site == .lookups && host != site.name ? "Lookup of \(host)" : host }
+    }
+
+    /// Every app with the sites it goes to, each on a line of its own.
+    public struct Branching: Sendable {
+        /// The most lines an app gets. With more sites than that, the last one stands for the rest.
+        public static let most = 8
+        /// The same for a search, where what is folded away would be as good as not found.
+        public static let mostFound = 40
+        let limit: Int
+        /// The lines each app had before, by the ID of its line. They keep their place, so nothing slides from under the pointer.
+        let shown: [String: [String]]
+        /// Whether one that turned out to be worth a look still goes to the top. Not while the pointer is on one of them.
+        let raises: Bool
+
+        public init(limit: Int = Branching.most, shown: [String: [String]] = [:], raises: Bool = true) {
+            self.limit = max(2, limit)
+            self.shown = shown
+            self.raises = raises
+        }
     }
 
     public enum Destination: Hashable, Sendable {
@@ -65,8 +94,12 @@ public struct LineBoard: Hashable, Sendable {
     }
 
     public private(set) var lines: [Line]
+    /// The lines as they stand under each other.
+    public var rows: [Line] { lines.flatMap(\.rows) }
     public let whole: Whole
     public private(set) var total: Int
+    /// How many pairs of an app and a site a search found.
+    public let matches: Int
     /// Apps with something to look at.
     public let flagged: Int
     public private(set) var new: Int
@@ -81,6 +114,8 @@ public struct LineBoard: Hashable, Sendable {
     /// With `totals`, every amount comes from them and none from the connections, so nothing counts twice. They can
     /// come in parts, so that a long list doesn't have to be copied to add a few rows.
     /// What is in `findings` counts as something to look at even if it was before `start`.
+    /// With `branching`, the line of an app also has one for each of its sites. Not for macOS, which stays one line. A
+    /// search then answers with the apps, and under each the sites it found.
     public init(
         flows: [NetworkFlow],
         totals: [[HourlyRollup]]? = nil,
@@ -89,9 +124,11 @@ public struct LineBoard: Hashable, Sendable {
         search: String = "",
         from start: Date,
         to end: Date,
-        bars barCount: Int = LineBoard.barCount,
+        bars barCount: Int = LineBoard.barCount, isClock: Bool = false,
         known: Set<String>? = nil,
-        findings: Findings? = nil
+        findings: Findings? = nil,
+        branching: Branching? = nil,
+        policy: FirewallPolicy? = nil
     ) {
         struct Group {
             var app: AppParty
@@ -109,11 +146,27 @@ public struct LineBoard: Hashable, Sendable {
             var flag: AnomalyFlag?
             var flaggedID: UUID?
             var new = false
+            /// Nil while there is only a lookup. One place that is still open is enough, and the line isn't cut.
+            var cut: Bool?
             /// The newest connection, and the newest that carried something. Lookups only count among lookups.
             var newest: [String: UUID] = [:]
             var newestWithBytes: [String: UUID] = [:]
         }
+        /// By the line they belong to, then by their own ID.
+        var parts: [String: [String: Group]] = [:]
         struct Place: Hashable { let host: String, ip: String, organization: String? }
+        struct Way: Hashable { let program: String, host: String, ip: String, port: UInt16, direction: FlowDirection }
+        // The same answer for every connection from one program to one place, and most have been there before.
+        var cutWays: [Way: Bool] = [:]
+        let rules = policy.flatMap { $0.mode == .observeOnly || !$0.rules.contains { $0.action == .block } ? nil : $0 }
+        func isCut(_ flow: NetworkFlow, program: String) -> Bool {
+            guard let rules else { return false }
+            let way = Way(program: program, host: flow.resolvedDomain ?? "", ip: flow.remoteHost, port: flow.remotePort, direction: flow.direction)
+            if let known = cutWays[way] { return known }
+            let answer = rules.cuts(flow, at: end)
+            cutWays[way] = answer
+            return answer
+        }
 
         var groups: [String: Group] = [:]
         let noBytes = [(out: UInt64, in: UInt64)](repeating: (0, 0), count: barCount)
@@ -127,16 +180,17 @@ public struct LineBoard: Hashable, Sendable {
             .union((totals ?? []).lazy.joined().filter { $0.site != .lookups }.map(\.destination))
         let length = max(1, end.timeIntervalSince(start))
         let width = length / Double(barCount)
-        axis = BarAxis(start: start, width: width)
+        axis = BarAxis(start: start, width: width, isClock: isClock)
         let blame = findings?.blame ?? Blame(flows)
         var toLookAt = findings?.apps ?? []
 
+        let branching = scope == .everything ? branching : nil
         /// The line something belongs to, if it is on this page at all.
         func key(_ app: AppParty, _ site: SiteParty) -> String? {
             switch scope {
             case .everything:
                 // A search answers with pairs, since either end may be what matched.
-                if !words.isEmpty { return "\(app.id)|\(site.id)" }
+                if !words.isEmpty { return branching == nil ? "\(app.id)|\(site.id)" : app.id }
                 return filter == .all && app.isSystem ? AppParty.macOS.id : app.id
             case .system: return app.isSystem ? app.id : nil
             case .app(let id): return app.id == id ? "\(app.id)|\(site.id)" : nil
@@ -147,6 +201,9 @@ public struct LineBoard: Hashable, Sendable {
         func isNew(_ app: AppParty, key: String, site: SiteParty, destination: String) -> Bool {
             guard let known, site != .lookups, !app.isSystem, site.id != "lan", site.id != "here" else { return false }
             return !known.contains(Self.knownKey(app: key, site: site.id)) && !known.contains(Self.knownKey(app: key, site: "ip:\(destination)"))
+        }
+        func part(_ app: AppParty, _ site: SiteParty, of key: String) -> String? {
+            branching == nil || key == AppParty.macOS.id ? nil : "\(app.id)|\(site.id)"
         }
         func empty(_ key: String, _ app: AppParty) -> Group { Group(app: key == AppParty.macOS.id ? .macOS : app, buckets: noBytes) }
 
@@ -178,6 +235,7 @@ public struct LineBoard: Hashable, Sendable {
             let worst = blame.flags(of: flow).max { PlainWords.weight($0) < PlainWords.weight($1) }
             if worst != nil { toLookAt.insert(app.id) }
             let isNew = isNew(app, key: flow.process.appKey, site: site, destination: destination)
+            let isCut = flow.isLookup ? nil : isCut(flow, program: pathKey)
 
             // Changed where it is. Taking a group out and putting it back would copy its bars every time.
             func add(to group: inout Group) {
@@ -185,6 +243,7 @@ public struct LineBoard: Hashable, Sendable {
                 group.services.insert(app.id)
                 group.talking = group.talking || flow.isTalking(at: end)
                 group.new = group.new || isNew
+                if let isCut { group.cut = isCut && group.cut ?? true }
                 let kind = flow.isLookup ? "lookups" : ""
                 if group.newest[kind] == nil { group.newest[kind] = flow.id }
                 if flow.totalBytes > 0, group.newestWithBytes[kind] == nil { group.newestWithBytes[kind] = flow.id }
@@ -221,6 +280,7 @@ public struct LineBoard: Hashable, Sendable {
                 }
             }
             add(to: &groups[key, default: empty(key, app)])
+            if let part = part(app, site, of: key) { add(to: &parts[key, default: [:]][part, default: empty(part, app)]) }
             allApps.insert(app.id)
             if !flow.isLookup { allSites.insert(site.id) }
             allTalking = allTalking || flow.isTalking(at: end)
@@ -290,6 +350,9 @@ public struct LineBoard: Hashable, Sendable {
                 group.new = group.new || isNew
             }
             add(to: &groups[pair.line, default: empty(pair.line, row.app)])
+            if let part = part(row.app, row.site, of: pair.line) {
+                add(to: &parts[pair.line, default: [:]][part, default: empty(part, row.app)])
+            }
             allApps.insert(row.app.id)
             if row.site != .lookups { allSites.insert(row.site.id) }
         }
@@ -308,7 +371,7 @@ public struct LineBoard: Hashable, Sendable {
             connections: allCount, isTalking: allTalking
         )
 
-        var lines: [Line] = groups.map { key, group in
+        func line(_ key: String, _ group: Group) -> Line {
             // Lookups never name a line while there is anything else to name it by.
             let places = group.sites.values.sorted {
                 let a = $0.party.id == "lookups", b = $1.party.id == "lookups"
@@ -334,8 +397,69 @@ public struct LineBoard: Hashable, Sendable {
                 host: main.hostCount.count == 1 ? main.host : main.party.name,
                 bars: LineBar.bars(from: group.buckets), flowIDs: group.ids, bytes: group.bytes, sent: group.sent,
                 connections: group.connections, blocked: group.blocked, firstAt: group.firstAt, lastAt: group.lastAt,
-                isTalking: group.talking, flag: group.flag, flaggedFlowID: group.flaggedID, isNew: group.new, opens: opens
+                isTalking: group.talking, flag: group.flag, flaggedFlowID: group.flaggedID, isNew: group.new, opens: opens,
+                // Totals can hold places of which no connection is left to ask about.
+                isCut: group.cut == true && (totals == nil || others == 0)
             )
+        }
+
+        var matches = 0
+        /// The sites of one app. A flag is never folded away, and a lookup is only there when nothing followed.
+        func branches(of key: String, _ branching: Branching) -> [Line] {
+            guard let all = parts.removeValue(forKey: key) else { return [] }
+            let isLookup = { (group: Group) in group.sites[SiteParty.lookups.id] != nil }
+            let hasSites = all.values.contains { !isLookup($0) }
+            let wanted = all.filter { _, group in
+                switch filter {
+                case .all: !hasSites || !words.isEmpty || group.flag != nil || !isLookup(group)
+                case .flagged: group.flag != nil
+                case .new: group.new
+                }
+            }
+            matches += wanted.count
+            let places = Dictionary((branching.shown[key] ?? []).enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+            let order = wanted.sorted { a, b in
+                let first = places[a.key] ?? .max, second = places[b.key] ?? .max
+                let more = Self.urgency(of: a.value.flag), less = Self.urgency(of: b.value.flag)
+                if more != less, branching.raises || first == second { return more > less }
+                return first != second ? first < second : (a.value.bytes, b.key) > (b.value.bytes, a.key)
+            }
+            guard order.count > branching.limit else { return order.map { line($0.key, $0.value) } }
+
+            let flagged = order.filter { $0.value.flag != nil }, others = order.filter { $0.value.flag == nil }
+            let kept = Set((flagged + others).prefix(branching.limit - 1).map(\.key))
+            let left = order.filter { !kept.contains($0.key) }
+            var rest = left[0].value
+            for (_, group) in left.dropFirst() {
+                rest.ids += group.ids
+                rest.bytes &+= group.bytes
+                rest.sent &+= group.sent
+                rest.connections += group.connections
+                rest.blocked += group.blocked
+                rest.firstAt = min(rest.firstAt, group.firstAt)
+                rest.lastAt = max(rest.lastAt, group.lastAt)
+                rest.talking = rest.talking || group.talking
+                rest.new = rest.new || group.new
+                if let flag = group.flag, PlainWords.weight(flag) > (rest.flag.map(PlainWords.weight) ?? -1) {
+                    (rest.flag, rest.flaggedID) = (flag, group.flaggedID)
+                }
+                for index in 0..<barCount {
+                    rest.buckets[index].out &+= group.buckets[index].out
+                    rest.buckets[index].in &+= group.buckets[index].in
+                }
+            }
+            return order.filter { kept.contains($0.key) }.map { line($0.key, $0.value) } + [Line(
+                id: "\(key)|rest", app: rest.app, site: line(left[0].key, left[0].value).site, others: 0,
+                host: "\(left.count) more sites", bars: LineBar.bars(from: rest.buckets), flowIDs: rest.ids, bytes: rest.bytes,
+                sent: rest.sent, connections: rest.connections, blocked: rest.blocked, firstAt: rest.firstAt, lastAt: rest.lastAt,
+                isTalking: rest.talking, flag: rest.flag, flaggedFlowID: rest.flaggedID, isNew: rest.new,
+                opens: .scope(.app(rest.app.id)), isCut: false, isRest: true
+            )]
+        }
+        var lines = groups.map { key, group in
+            var line = line(key, group)
+            if let branching { line.branches = branches(of: key, branching) }
+            return line
         }
 
         total = lines.reduce(0) { $0 + ($1.app.isSystem ? 0 : 1) }
@@ -347,15 +471,17 @@ public struct LineBoard: Hashable, Sendable {
         case .new: lines.removeAll { !$0.isNew }
         }
         self.lines = lines.sorted {
+            if $0.urgency != $1.urgency { return $0.urgency > $1.urgency }
+            // All of macOS is one line, and the last one while nothing is wrong with it.
             if ($0.id == AppParty.macOS.id) != ($1.id == AppParty.macOS.id) { return $1.id == AppParty.macOS.id }
-            if filter == .flagged, let a = $0.flag, let b = $1.flag, PlainWords.weight(a) != PlainWords.weight(b) {
-                return PlainWords.weight(a) > PlainWords.weight(b)
-            }
             return ($0.bytes, $1.id) > ($1.bytes, $0.id)
         }
+        self.matches = branching == nil ? self.lines.count : matches
         let oldest = totals.map { $0.lazy.joined().map(\.hourDate).min() } ?? flows.lazy.map(\.startedAt).min()
         span = max(start, min(oldest ?? end, end))...end
     }
+
+    private static func urgency(of flag: AnomalyFlag?) -> Int { flag?.severity.rawValue ?? 0 }
 
     static func words(in search: String) -> [String] { search.lowercased().split(separator: " ").map(String.init) }
 
@@ -365,13 +491,16 @@ public struct LineBoard: Hashable, Sendable {
         return words.allSatisfy(haystack.contains)
     }
 
-    /// The same board with its lines in another order. Lines that tie keep theirs.
-    public func reordered(by place: (Line) -> Int) -> LineBoard {
+    /// The same board in the order its lines had before, so nothing slides from under the pointer. New ones join below them,
+    /// above macOS. With `raises`, what needs the reader goes to the top all the same.
+    public func arranged(like order: [String], raises: Bool) -> LineBoard {
+        let places = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+        func place(_ line: Line) -> Int { line.id == AppParty.macOS.id ? .max : places[line.id] ?? order.count }
         var board = self
         board.lines = lines.enumerated()
-            .map { (place($1), $0, $1) }
-            .sorted { ($0.0, $0.1) < ($1.0, $1.1) }
-            .map(\.2)
+            .map { (raises ? -$1.urgency : 0, place($1), $0, $1) }
+            .sorted { ($0.0, $0.1, $0.2) < ($1.0, $1.1, $1.2) }
+            .map(\.3)
         return board
     }
 

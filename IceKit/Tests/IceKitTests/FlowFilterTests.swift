@@ -196,6 +196,31 @@ struct FlowFilterTests {
         }
     }
 
+    @Test("Keeping one app from one site doesn’t stop macOS from looking the name up, which everybody else would wait for")
+    func leavesSharedLookupsAlone() throws {
+        func asks(_ app: String = "com.example.app", by resolver: String? = "/usr/sbin/mDNSResponder") -> ProcessSnapshot {
+            ProcessSnapshot(pid: 100, name: "app", executablePath: "/Applications/App.app/Contents/MacOS/app", bundleIdentifier: app, actingProcessPID: resolver == nil ? nil : 9, actingExecutablePath: resolver)
+        }
+        var mine = block("shop.example")
+        mine.bundleIdentifier = "com.example.app"
+        let bench = FilterBench(.enforceRules, rules: [mine])
+        for transport in [TransportProtocol.udp, .tcp] {
+            #expect(bench.filter.open(bench.opening("192.168.1.1", port: 53, transport, hostname: "shop.example", app: asks())) != .drop)
+            #expect(bench.filter.open(bench.opening("192.168.1.1", port: 53, transport, hostname: "shop.example", app: asks(by: nil))) == .drop, "It asks by itself")
+            #expect(bench.filter.open(bench.opening("192.168.1.1", port: 53, transport, hostname: "shop.example", app: asks(by: "/tmp/mDNSResponder"))) == .drop)
+        }
+        // What counts is stopped: by the name the app gave, by the one that was looked up, and by what it says itself.
+        #expect(bench.filter.open(bench.opening(hostname: "shop.example", app: asks(by: nil))) == .drop)
+        let greeting = bench.opening("198.51.100.7", app: asks(by: nil))
+        #expect(bench.filter.open(greeting) != .drop && bench.send(Wire.records(Wire.hello("shop.example")), on: greeting).verdict == .drop)
+        let packet = try #require(QUICInitialParser.buildSyntheticInitialPacket(dcid: Data([1, 2, 3, 4, 5, 6, 7, 8]), tlsClientHelloHandshake: Wire.hello("shop.example"), packetNumber: 0))
+        let quick = bench.opening("198.51.100.7", port: 443, .udp, app: asks(by: nil))
+        #expect(bench.filter.open(quick) == .look(.outbound, upTo: 1_500) && bench.filter.sent(quick.id, packet, at: 0) == .drop)
+        #expect(bench.filter.open(bench.opening("198.51.100.7", port: 443, .udp, app: asks("com.example.other", by: nil))) == .allow, "Nobody else is looked at")
+        // For everybody, the question goes nowhere either.
+        #expect(FilterBench(.enforceRules, rules: [block("shop.example")]).filter.open(bench.opening("192.168.1.1", port: 53, .udp, hostname: "shop.example", app: asks())) == .drop)
+    }
+
     @Test("TLS and HTTP tunneled over TCP port 53 are checked by server name and blocked when matched", arguments: [7, Int.max])
     func checksServerNameOnTCPPort53(pieces: Int) {
         let bench = FilterBench(.enforceRules, rules: [block("blocked.example")])

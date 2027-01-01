@@ -394,6 +394,19 @@ struct InspectedConnectionTests {
         #expect(world.exchanges().first?.isDecrypted == true)
     }
 
+    @Test func `The port Ice would call its own socket from is taken, and the app never knows`() async throws {
+        let taken = try await Self.listen(NWParameters(tls: nil, tcp: NWProtocolTCP.Options())) { $0.cancel() }
+        defer { taken.cancel() }
+        let world = try await world(limits: .init(ownPort: taken.port!), serve: Self.answering(Data("two apples".utf8)))
+        #expect(await world.client.open())
+        await world.client.send(Self.request)
+        let whole = Self.answer(Data("two apples".utf8))
+        #expect(await world.client.read(whole.count) == whole)
+        world.client.connection.cancel()
+        await world.end()
+        #expect(world.exchanges().first?.isDecrypted == true)
+    }
+
     @Test(arguments: ["shop.example", nil])
     func `An app that finished talking still gets the answer, however long it takes`(serverName: String?) async throws {
         let world = try await world(serverName: serverName) { line in

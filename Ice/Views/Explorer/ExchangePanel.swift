@@ -33,6 +33,7 @@ struct ExchangePanel: View {
                 .transition(.appear)
             }
         }
+        .settles(on: showsHeaders)
     }
 
     /// The path, and what was asked with it.
@@ -138,6 +139,7 @@ private struct MessageRow: View {
                     .transition(.appear)
             }
         }
+        .settles(on: isOpen)
     }
 
     private var summary: Text {

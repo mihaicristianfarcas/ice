@@ -165,9 +165,6 @@ private struct SetupLine: View {
         .accessibilityLabel(next.map { "Step \($0.rawValue + 1) of \(Self.stops.count), \($0.words.toDo)" } ?? "All \(Self.stops.count) steps are done")
     }
 
-    /// Where a connection has the names of its stops, above their times.
-    private static let labelTop = LineGeometry.traceHeight - LineGeometry.detailLine - Theme.tight - LineGeometry.nameLine
-
     private func x(_ stop: SetupStage.Stop) -> CGFloat { width * CGFloat(stop.rawValue) / CGFloat(Self.stops.count - 1) }
 
     private func mark(_ stop: SetupStage.Stop, isNext: Bool, isPassed: Bool) -> some View {
@@ -190,6 +187,6 @@ private struct SetupLine: View {
             .foregroundStyle(isNext ? Theme.text : Theme.muted)
             .renewed(on: isPassed)
             .frame(width: room, alignment: alignment)
-            .offset(x: isFirst ? 0 : isLast ? width - room : x(stop) - room / 2, y: Self.labelTop)
+            .offset(x: isFirst ? 0 : isLast ? width - room : x(stop) - room / 2, y: LineGeometry.traceLabels)
     }
 }

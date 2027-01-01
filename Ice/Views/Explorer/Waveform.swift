@@ -7,17 +7,23 @@ nonisolated enum Waveform {
     static let gap: CGFloat = 2
     static let sentShade = 0.9, receivedShade = 0.45
 
+    /// Bars of a few seconds each glide on all the time. Once every few seconds all of them at once looked like a stutter.
+    /// With longer ones nobody would see it, and they move on when the next one begins.
+    @MainActor static func drifts(_ axis: BarAxis) -> Bool { axis.isClock && axis.width <= 60 && !Theme.reducesMotion }
+
     static func width(step: CGFloat) -> CGFloat { max(1.5, min(4, step - 1.5)) }
     static func height(_ value: Float, reach: CGFloat) -> CGFloat { value > 0 ? max(1.5, CGFloat(value) * reach) : 0 }
 
-    static func draw(
-        _ bars: [LineBar], in rect: CGRect, context: GraphicsContext, color: Color, reach: CGFloat, opacity: Double = 1
+    @MainActor static func draw(
+        _ bars: [LineBar], axis: BarAxis, in rect: CGRect, context: GraphicsContext, color: Color, reach: CGFloat, opacity: Double = 1
     ) {
         guard !bars.isEmpty, opacity > 0.01 else { return }
-        let step = rect.width / CGFloat(bars.count), width = width(step: step)
+        var context = context
+        context.clip(to: Path(rect))
+        let step = rect.width / CGFloat(bars.count), width = width(step: step), drift = drifts(axis) ? axis.drift(at: .now, over: bars.count) : 0
         var sent = Path(), received = Path()
         for (index, bar) in bars.enumerated() {
-            let x = rect.minX + (CGFloat(index) + 0.5) * step - width / 2
+            let x = rect.minX + (CGFloat(index) + 0.5 - drift) * step - width / 2
             let up = height(bar.out, reach: reach), down = height(bar.in, reach: reach)
             if up > 0 { sent.addRect(CGRect(x: x, y: rect.midY - gap - up, width: width, height: up)) }
             if down > 0 { received.addRect(CGRect(x: x, y: rect.midY + gap, width: width, height: down)) }
@@ -33,21 +39,47 @@ struct Trail: View {
     let axis: BarAxis
     var reach: CGFloat = 17
     var isShown = true
+    var line = Theme.faint
+    /// In the list of apps it reaches as far as the point beside the app, and ends in one before the site.
+    var hasEnds = false
+    /// A rule keeps the app from there. The line is gone, and what moved on it before is still there to see, but pale.
+    var isCut = false
+    /// `Cutter` draws it, while it is being cut.
+    var isLent = false
 
     var body: some View {
         ZStack {
-            Rectangle().fill(Theme.faint).frame(height: LineGeometry.hairline)
+            Rectangle().fill(line).animation(Theme.fast, value: line).frame(height: LineGeometry.hairline)
+                .scaleEffect(x: isCut && !Theme.reducesMotion ? 0 : 1, anchor: .leading)
+                // It grows back from the app. When it is cut it is gone at once, because its two ends are what moves.
+                .animation(isCut ? nil : Theme.enterAfter, value: isCut)
+                .opacity(isCut && Theme.reducesMotion || isLent ? 0 : 1)
+                .padding(.leading, hasEnds ? -Theme.near : 0)
+                .padding(.trailing, hasEnds ? -LineGeometry.end / 2 : 0)
             MovingBars(bars: bars, axis: axis, reach: reach, isShown: isShown)
+                .opacity(isCut ? Theme.disabled : 1)
         }
+        .overlay(alignment: .trailing) {
+            LineEnd(isCut: isCut).offset(x: LineGeometry.end).opacity(hasEnds ? 1 : 0)
+        }
+        .animation(Theme.enter, value: isCut)
         .accessibilityHidden(true)
     }
 }
 
+/// The point at either end of a line in the list of apps.
+struct LineEnd: View {
+    /// Nothing leads there any more.
+    var isCut = false
+
+    var body: some View { Circle().fill(isCut ? Theme.faint : Theme.text).frame(width: LineGeometry.end, height: LineGeometry.end) }
+}
+
 /// The same bars as `Waveform.draw`, for where they change while somebody looks: they grow, and as time moves on, they
-/// glide to the left.
+/// drift to the left.
 ///
-/// The system works out the frames in between. Ice says once a second where the bars are going, which costs the same as
-/// drawing them there. Animated by SwiftUI, eight lines took 27% of a core instead of 3%.
+/// The system works out the frames in between. Ice says at most once a second where the bars are going, which costs the same
+/// as drawing them there. Animated by SwiftUI, eight lines took 27% of a core instead of 3%.
 struct MovingBars: NSViewRepresentable {
     let bars: [LineBar]
     let axis: BarAxis
@@ -60,19 +92,25 @@ struct MovingBars: NSViewRepresentable {
     func updateNSView(_ view: BarsView, context: Context) { view.show(bars, axis: axis, reach: reach, color: color, isShown: isShown) }
 
     final class BarsView: NSView {
-        private let sent = CAShapeLayer(), received = CAShapeLayer()
+        private let strip = CALayer(), sent = CAShapeLayer(), received = CAShapeLayer()
         private var bars: [LineBar] = []
         private var axis: BarAxis?
         private var reach: CGFloat = 0
         private var color = Theme.text
         private var drawnSize = CGSize.zero
-        private var isBehind = false
+        private var isBehind = false, isShown = true
+        private var changedAt = ContinuousClock.now
+        /// What the strip moves for right now. Bars that only grew leave it alone.
+        private var course: Course?
+
+        private struct Course: Equatable { let axis: BarAxis, width: CGFloat, count: Int, isShown: Bool }
 
         override init(frame: NSRect) {
             super.init(frame: frame)
             wantsLayer = true
             clipsToBounds = true
-            for part in [sent, received] { layer?.addSublayer(part) }
+            layer?.addSublayer(strip)
+            for part in [sent, received] { strip.addSublayer(part) }
             setAccessibilityElement(false)
         }
 
@@ -93,7 +131,9 @@ struct MovingBars: NSViewRepresentable {
             guard bounds.size != drawnSize else { return }
             drawnSize = bounds.size
             atOnce {
-                for part in [sent, received] { part.frame = bounds }
+                strip.bounds = CGRect(origin: .zero, size: bounds.size)
+                strip.position = CGPoint(x: bounds.midX, y: bounds.midY)
+                for part in [sent, received] { part.frame = strip.bounds }
                 settle()
             }
         }
@@ -105,11 +145,20 @@ struct MovingBars: NSViewRepresentable {
                 self.color = color
                 atOnce { isNew ? paint() : repaint() }
             }
-            let before = bars, move = axis.flatMap(nextAxis.move(since:))
-            if next == before, let move, move.isStill(over: next.count), !(isShown && isBehind) { return }
+            let before = bars, move = axis.flatMap(nextAxis.move(since:)), turned = isShown != self.isShown
+            self.isShown = isShown
+            if next == before, let move, move.isStill(over: next.count), !(isShown && isBehind) {
+                if turned { atOnce(drift) }
+                return
+            }
             (bars, axis) = (next, nextAxis)
             guard drawnSize.width > 0 else { return }
-            guard isShown else { return isBehind = true }
+            guard isShown else {
+                if turned { atOnce(drift) }
+                return isBehind = true
+            }
+            let passed = min(1, max(Theme.enterSeconds, (.now - changedAt) / .seconds(1)))
+            changedAt = .now
             atOnce {
                 guard !isBehind, let move, before.count == next.count, !next.isEmpty else { return settle() }
                 if Theme.reducesMotion {
@@ -117,6 +166,13 @@ struct MovingBars: NSViewRepresentable {
                     fade.duration = Theme.enterSeconds
                     layer?.add(fade, forKey: "fade")
                     return settle()
+                }
+                defer { drift() }
+                if Waveform.drifts(nextAxis), abs(move.scale - 1) < 0.0001, abs(move.offset - move.offset.rounded()) < 0.05 {
+                    // The layer moves, so here every bar only grows where it is.
+                    let gone = Int(move.offset.rounded())
+                    let from = paths(next.indices) { place, _ in bar(place + gone, of: before) }, to = paths(next.indices) { place, _ in bar(place, of: next) }
+                    return turn(from, into: to)
                 }
                 // Both ends have a rectangle for the bars that leave and those that come, so one can turn into the other.
                 let places = -Int(max(0, move.offset - 0.01).rounded(.up))..<next.count, isSqueezed = abs(move.scale - 1) > 0.0001
@@ -126,17 +182,46 @@ struct MovingBars: NSViewRepresentable {
                     return isPast ? bar(place, of: next) : bar(Int(middle.rounded(.down)), of: before)
                 }
                 let to = paths(places) { place, _ in bar(place, of: next) }
-                for (part, from, to) in [(sent, from.sent, to.sent), (received, from.received, to.received)] {
-                    part.path = to
-                    if from != to { part.add(change("path", from: from, to: to), forKey: "path") }
-                }
+                // A connection that goes on is squeezed a little every second. It takes that second for it, and never stands still.
+                turn(from, into: to, steadily: isSqueezed ? passed : nil)
             }
+        }
+
+        private func turn(_ from: (sent: CGPath, received: CGPath), into to: (sent: CGPath, received: CGPath), steadily seconds: Double? = nil) {
+            for (part, from, to) in [(sent, from.sent, to.sent), (received, from.received, to.received)] {
+                part.path = to
+                guard from != to else { continue }
+                let change = change("path", from: from, to: to)
+                if let seconds { (change.duration, change.timingFunction) = (seconds, CAMediaTimingFunction(name: .linear)) }
+                part.add(change, forKey: "path")
+            }
+        }
+
+        /// Sets the bars moving with the clock, for as long as it takes until the next one is there. Where they are follows from
+        /// the time alone, so it can begin anew at any moment without a jump.
+        private func drift() {
+            let next = axis.map { Course(axis: $0, width: bounds.width, count: bars.count, isShown: isShown) }
+            guard next != course else { return }
+            course = next
+            strip.removeAnimation(forKey: "drift")
+            guard let axis, !bars.isEmpty, Waveform.drifts(axis) else { return strip.setAffineTransform(.identity) }
+            let step = bounds.width / CGFloat(bars.count), passed = axis.drift(at: .now, over: bars.count), last = isShown ? 2 : passed
+            strip.setAffineTransform(CGAffineTransform(translationX: -last * step, y: 0))
+            guard last > passed else { return }
+            let glide = CABasicAnimation(keyPath: "transform.translation.x")
+            glide.fromValue = -passed * step
+            glide.toValue = -last * step
+            glide.duration = (last - passed) * axis.width
+            glide.timingFunction = CAMediaTimingFunction(name: .linear)
+            glide.preferredFrameRateRange = Theme.driftRate
+            strip.add(glide, forKey: "drift")
         }
 
         private func settle() {
             isBehind = false
             for part in [sent, received] { part.removeAnimation(forKey: "path") }
             (sent.path, received.path) = paths(bars.indices) { place, _ in bar(place, of: bars) }
+            drift()
         }
 
         private func bar(_ place: Int, of bars: [LineBar]) -> LineBar { bars.indices.contains(place) ? bars[place] : .empty }
@@ -198,7 +283,7 @@ nonisolated enum LineGeometry {
     /// The line of a row, and the one of an opened connection.
     static let hairline: CGFloat = 1
     static let thickness: CGFloat = 1.5
-    static let rowHeight: CGFloat = 52
+    static let rowHeight: CGFloat = 44
     /// How high a line of each text is.
     static let titleLine: CGFloat = 27
     static let nameLine: CGFloat = 16
@@ -206,14 +291,28 @@ nonisolated enum LineGeometry {
     /// A name with a detail under it stands this much higher than one alone, and the detail this much lower.
     static let nameRise = (detailLine + Theme.tight) / 2
     static let detailDrop = (nameLine + Theme.tight) / 2
-    static let nameWidth: CGFloat = 196
+    static let nameWidth: CGFloat = 252
+    /// In the list of apps the name is shorter, just long enough for every reason to look. Between it and the lines, they fan
+    /// out from one point.
+    static let branchName: CGFloat = 194
+    static let fan = (branchName + Theme.near)...nameWidth
+    /// The points at both ends of a line in a list.
+    static let end: CGFloat = 6
     static let hostWidth: CGFloat = 232
     /// The room a stop's words get, unless its neighbours are closer.
     static let stopWidth: CGFloat = 112
-    /// Distance from the top of an opened line to the line itself, and its full height with labels.
+    /// Distance from the top of an opened line to the line itself, how far its bars reach from there, and where the names of
+    /// its stops begin: under the longest bar there can be.
     static let traceLine: CGFloat = 72
-    static let traceHeight: CGFloat = 128
+    static let traceReach: CGFloat = 19
+    static let traceLabels = traceLine + Waveform.gap + traceReach + Theme.near
+    static let traceHeight = traceLabels + nameLine + Theme.tight + detailLine
     static let talkShare: CGFloat = 0.42
+
+    /// The start of a line in the list of apps, which is the point beside the app's name.
+    static func rowStart(in scope: LineBoard.Scope) -> CGFloat { scope == .everything ? fan.lowerBound : nameWidth + Theme.near }
+
+    static func nameWidth(in scope: LineBoard.Scope) -> CGFloat { scope == .everything ? branchName : nameWidth }
 
     static func rowLine(width: CGFloat) -> ClosedRange<CGFloat> {
         let start = nameWidth + Theme.near, end = width - hostWidth - Theme.near
