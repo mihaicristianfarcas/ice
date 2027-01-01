@@ -25,7 +25,11 @@ Free, for Apple silicon Macs with macOS 27
 
 </div>
 
-Every app is one line: what it sent is above it, what it received below. Open one, and Ice tells you what happened, in a sentence. It says which program it was, what started it, where it went, who runs that place, and how much was said.
+The lights on my ethernet adapter kept blinking while none of my apps were open, and I wanted to know why. So I made Ice.
+
+Every app gets one line. What it sent is above the line, what it received is below. Click one to read what happened: which program it was, what started it, where it went, who runs that place, and how much was said.
+
+I didn’t want raw data or a crowded dashboard. Ice is simple, minimal and very fast.
 
 ## It says what looks odd, and why
 
@@ -65,7 +69,7 @@ Only for the apps and sites you choose, once you trust its certificate. The part
 
 - **Your network goes on.** Until you make a rule, Ice only watches. No connection is blocked or held back, and when you quit Ice, your network goes on.
 - **It’s light.** With its window closed, it takes less than 1% of one core and 30 to 60 MB of memory. [How that was measured](docs/PERFORMANCE_AND_RELIABILITY.md)
-- **What it sees stays on your Mac.** No account, no reports. Ice goes online for itself only to look for a new version once a day, which you can turn off, and to download a block list or an update when you ask.
+- **What it sees stays on your Mac.** Ice goes online for itself only to look for a new version once a day, which you can turn off, and to download a block list or an update when you ask.
 
 It can’t do everything. [What it can’t do](https://ice.mihaicristian.dev/details#limits) is written down too.
 
